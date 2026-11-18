@@ -1,14 +1,14 @@
-"""Тести шару інфраструктури та підключень до баз даних (PostgreSQL, Neo4j, Redis)."""
+"""Тести шару збереження даних та підключень до баз даних (PostgreSQL, Neo4j, Redis)."""
 
 import pytest
 from sqlalchemy import text
 
 from src.database import (
-    check_infrastructure_health,
+    check_data_services_health,
     check_neo4j_connection,
     check_postgres_connection,
     check_redis_connection,
-    close_all_infrastructure_connections,
+    close_all_database_connections,
     get_db_session,
     get_neo4j_driver,
     get_neo4j_session,
@@ -21,7 +21,7 @@ from src.database import (
 def cleanup_connections() -> None:
     """Гарантоване закриття відкритих з'єднань після виконання тестів модуля."""
     yield
-    close_all_infrastructure_connections()
+    close_all_database_connections()
 
 
 # ------------------------------------------------------------------------------
@@ -104,12 +104,12 @@ def test_redis_custom_key_operations() -> None:
 
 
 # ------------------------------------------------------------------------------
-# Тест єдиного Health Check
+# Тест єдиного Health Check для сервісів збереження даних
 # ------------------------------------------------------------------------------
-def test_unified_infrastructure_health_check() -> None:
-    """Перевірка комплексного діагностичного звіту всіх сервісів інфраструктури."""
-    health = check_infrastructure_health()
-    assert health.all_available is True, "Не всі сервіси інфраструктури доступні!"
+def test_unified_data_services_health_check() -> None:
+    """Перевірка комплексного діагностичного звіту всіх сервісів збереження даних."""
+    health = check_data_services_health()
+    assert health.all_available is True, "Не всі сервіси збереження даних доступні!"
 
     assert "PostgreSQL" in health.services
     assert health.services["PostgreSQL"].is_available is True

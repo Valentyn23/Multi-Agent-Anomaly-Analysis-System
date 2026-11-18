@@ -1,9 +1,9 @@
-"""Єдиний модуль перевірки працездатності інфраструктури (Health Check).
+"""Єдиний модуль перевірки працездатності сервісів збереження даних (Health Check).
 
-Координує діагностику з'єднань із трьома базовими сховищами:
-- PostgreSQL (транзакційне первинне сховище);
+Координує діагностику з'єднань із трьома базовими сховищами системи:
+- PostgreSQL (реляційне транзакційне сховище);
 - Neo4j (графова база даних);
-- Redis (in-memory брокер повідомлень та кеш).
+- Redis (in-memory сховище та черга повідомлень).
 """
 
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ from src.database.redis import check_redis_connection, close_redis_client
 
 @dataclass
 class ServiceHealth:
-    """Результат перевірки окремого сервісу інфраструктури."""
+    """Результат перевірки окремого сервісу збереження даних."""
 
     name: str
     is_available: bool
@@ -30,18 +30,18 @@ class ServiceHealth:
 
 
 @dataclass
-class InfrastructureHealth:
-    """Зведений результат діагностики всієї інфраструктури системи."""
+class DataServicesHealth:
+    """Зведений результат діагностики всіх сервісів збереження даних системи."""
 
     all_available: bool
     services: Dict[str, ServiceHealth]
 
 
-def check_infrastructure_health() -> InfrastructureHealth:
+def check_data_services_health() -> DataServicesHealth:
     """Виконує комплексну перевірку доступності PostgreSQL, Neo4j та Redis.
 
-    Повертає структурований об'єкт InfrastructureHealth з детальним статусом
-    та часом відгуку для кожного сервісу.
+    Повертає структурований об'єкт DataServicesHealth з детальним статусом
+    та часом відгуку для кожного сховища.
     """
     pg_ok, pg_details, pg_latency = check_postgres_connection()
     neo_ok, neo_details, neo_latency = check_neo4j_connection()
@@ -69,10 +69,10 @@ def check_infrastructure_health() -> InfrastructureHealth:
     }
 
     all_ok = pg_ok and neo_ok and redis_ok
-    return InfrastructureHealth(all_available=all_ok, services=services)
+    return DataServicesHealth(all_available=all_ok, services=services)
 
 
-def close_all_infrastructure_connections() -> None:
+def close_all_database_connections() -> None:
     """Звільняє всі з'єднання та закриває пули PostgreSQL, Neo4j та Redis."""
     close_postgres_engine()
     close_neo4j_driver()

@@ -1,10 +1,10 @@
-"""Пакет роботи з базами даних та сховищами інфраструктурного шару."""
+"""Пакет роботи з базами даних та сховищами шару збереження даних."""
 
 from src.database.health import (
-    InfrastructureHealth,
+    DataServicesHealth,
     ServiceHealth,
-    check_infrastructure_health,
-    close_all_infrastructure_connections,
+    check_data_services_health,
+    close_all_database_connections,
 )
 from src.database.neo4j import (
     check_neo4j_connection,
@@ -41,9 +41,9 @@ __all__ = [
     "get_redis_client",
     "check_redis_connection",
     "close_redis_client",
-    # Health check
+    # Діагностика сервісів збереження даних
     "ServiceHealth",
-    "InfrastructureHealth",
-    "check_infrastructure_health",
-    "close_all_infrastructure_connections",
+    "DataServicesHealth",
+    "check_data_services_health",
+    "close_all_database_connections",
 ]
