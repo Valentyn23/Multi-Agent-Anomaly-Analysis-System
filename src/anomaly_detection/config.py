@@ -19,6 +19,24 @@ class IsolationForestConfig(BaseModel):
     )
 
 
+class OneClassSVMConfig(BaseModel):
+    """Параметри додаткового ML-детектора One-Class SVM (RBF-ядро)."""
+
+    kernel: Literal["rbf", "linear", "poly", "sigmoid"] = Field(default="rbf")
+    nu: float = Field(
+        default=0.1,
+        gt=0.0,
+        le=1.0,
+        description="Очікувана верхня частка викидів та нижня межа опорних векторів",
+    )
+    gamma: Union[float, Literal["scale", "auto"]] = Field(default="scale")
+    min_companies: int = Field(
+        default=15,
+        ge=3,
+        description="Мінімальна кількість валідних компаній для навчання One-Class SVM",
+    )
+
+
 class StatisticalDetectorConfig(BaseModel):
     """Параметри статистичного детектора відхилень за Z-score."""
 
@@ -92,5 +110,6 @@ class AnomalyDetectionConfig(BaseModel):
     """Зведена конфігурація всіх детекторів Етапу 7."""
 
     isolation_forest: IsolationForestConfig = Field(default_factory=IsolationForestConfig)
+    one_class_svm: OneClassSVMConfig = Field(default_factory=OneClassSVMConfig)
     statistical: StatisticalDetectorConfig = Field(default_factory=StatisticalDetectorConfig)
     graph: GraphDetectorConfig = Field(default_factory=GraphDetectorConfig)

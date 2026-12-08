@@ -32,6 +32,18 @@ class AnalysisRun(Base, TimestampMixin):
         nullable=False,
         comment="Статус запуску (completed, insufficient_data, partial, failed)",
     )
+    execution_mode: Mapped[str] = mapped_column(
+        String(32),
+        default="standard",
+        server_default="standard",
+        nullable=False,
+        comment="Режим запуску: individual, static_ensemble, adaptive_mesa або standard",
+    )
+    sub_mode: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Підрежим (наприклад isolation_forest, averaging, voting, adaptive_consensus)",
+    )
     detectors_executed: Mapped[List[str]] = mapped_column(
         JSON,
         nullable=False,
@@ -48,6 +60,25 @@ class AnalysisRun(Base, TimestampMixin):
         default=0,
         nullable=False,
         comment="Загальна кількість виявлених аномальних індикаторів",
+    )
+    reverification_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        comment="Кількість виконаних повторних перевірок у межах консенсусу",
+    )
+    failed_agents_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        comment="Кількість відмов (failed) окремих агентів або детекторів",
+    )
+    runtime_seconds: Mapped[Optional[float]] = mapped_column(
+        Float,
+        nullable=True,
+        comment="Час виконання запуску в секундах",
     )
     notes: Mapped[Optional[str]] = mapped_column(
         Text,
@@ -67,6 +98,16 @@ class AnalysisRun(Base, TimestampMixin):
 
     detections: Mapped[List["AnomalyDetection"]] = relationship(
         "AnomalyDetection",
+        back_populates="analysis_run",
+        cascade="all, delete-orphan",
+    )
+    reputation_events: Mapped[List["AgentReputationHistory"]] = relationship(
+        "AgentReputationHistory",
+        back_populates="analysis_run",
+        cascade="all, delete-orphan",
+    )
+    consensus_events: Mapped[List["ConsensusEvent"]] = relationship(
+        "ConsensusEvent",
         back_populates="analysis_run",
         cascade="all, delete-orphan",
     )
@@ -178,3 +219,75 @@ class AnomalyDetection(Base):
             f"entity_type='{self.entity_type}', score={self.anomaly_score:.4f}, "
             f"is_anomaly={self.is_anomaly}, status='{self.status}')>"
         )
+
+
+class AgentReputationHistory(Base):
+    """Історія змін динамічної репутації (`trust_score`) та адаптивних ваг агентів."""
+
+    __tablename__ = "agent_reputation_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    analysis_run_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("analysis_runs.id", name="fk_rep_history_run_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    agent_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    anomaly_type: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    previous_trust_score: Mapped[float] = mapped_column(Float, nullable=False)
+    new_trust_score: Mapped[float] = mapped_column(Float, nullable=False)
+    previous_weight: Mapped[float] = mapped_column(Float, nullable=False)
+    new_weight: Mapped[float] = mapped_column(Float, nullable=False)
+    feedback_source: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    analysis_run: Mapped[Optional["AnalysisRun"]] = relationship("AnalysisRun", back_populates="reputation_events")
+
+
+class ConsensusEvent(Base):
+    """Журнал подій колективного консенсусу та повторних перевірок у системі Mesa."""
+
+    __tablename__ = "consensus_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    analysis_run_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("analysis_runs.id", name="fk_consensus_events_run_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    company_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("companies.id", name="fk_consensus_company_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    company_a_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("companies.id", name="fk_consensus_company_a_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    company_b_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("companies.id", name="fk_consensus_company_b_id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    round_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    trigger_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    target_agents: Mapped[List[str]] = mapped_column(JSON, nullable=False)
+    initial_scores: Mapped[Dict[str, float]] = mapped_column(JSON, nullable=False)
+    reverified_scores: Mapped[Dict[str, float]] = mapped_column(JSON, nullable=False)
+    resolved_status: Mapped[str] = mapped_column(String(32), default="reverified", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    analysis_run: Mapped["AnalysisRun"] = relationship("AnalysisRun", back_populates="consensus_events")

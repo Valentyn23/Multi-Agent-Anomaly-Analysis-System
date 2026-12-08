@@ -1,11 +1,12 @@
 """Поведінковий агент (BehavioralAgent) для аналізу активності компаній."""
 
 import math
-from typing import List
+from typing import List, Optional, Set, Tuple
 
 import mesa
 
 from src.agents.base_agent import BaseAnalysisAgent
+from src.agents.config import BehavioralAgentConfig
 from src.agents.context import AnalysisContext
 from src.agents.schemas import AgentExecutionReport
 from src.anomaly_detection.data_loader import CompanyFeatureRecord
@@ -30,8 +31,12 @@ class BehavioralAgent(BaseAnalysisAgent):
     def __init__(self, model: mesa.Model, context: AnalysisContext) -> None:
         super().__init__(model, context)
 
-    def _evaluate_company(self, rec: CompanyFeatureRecord) -> AnomalyDetectionResult:
-        cfg = self.context.config.behavioral
+    def _evaluate_company(
+        self,
+        rec: CompanyFeatureRecord,
+        cfg_override: Optional[BehavioralAgentConfig] = None,
+    ) -> AnomalyDetectionResult:
+        cfg = cfg_override or self.context.config.behavioral
         values = {col: float(getattr(rec, col)) for col in self.USED_FEATURES}
 
         if not all(math.isfinite(v) for v in values.values()):
@@ -152,3 +157,24 @@ class BehavioralAgent(BaseAnalysisAgent):
                 f"(валідних={valid_cnt}, виявлено індикаторів={anom_cnt})."
             ),
         )
+
+    def reverify(
+        self,
+        target_keys: Set[Tuple[str, Tuple[int, ...]]],
+        round_number: int,
+    ) -> List[AnomalyDetectionResult]:
+        """Повторна перевірка спірних компаній із підвищеною чутливістю порогів."""
+        cons = self.context.config.consensus
+        base_cfg = self.context.config.behavioral
+        sensitive_cfg = base_cfg.model_copy(
+            update={
+                "high_win_rate_threshold": min(base_cfg.high_win_rate_threshold, cons.behavioral_recheck_win_rate),
+                "anomaly_score_threshold": min(base_cfg.anomaly_score_threshold, cons.behavioral_recheck_score_threshold),
+            }
+        )
+        company_ids = {k[1][0] for k in target_keys if k[0] == "company"}
+        selected = [rec for rec in self.context.company_features if rec.company_id in company_ids]
+        rechecked = [self._evaluate_company(rec, cfg_override=sensitive_cfg) for rec in selected]
+        tagged = self._retag_results(rechecked, extra_details={"reverification": True, "round": round_number})
+        self.context.reverification_results.setdefault(round_number, {})[self.agent_name] = tagged
+        return tagged

@@ -1,12 +1,13 @@
 """Статистичний агент (`StatisticalAgent`), що інтегрує Z-score детектор Етапу 7."""
 
-from typing import Optional
+from typing import List, Optional, Set, Tuple
 
 import mesa
 
 from src.agents.base_agent import BaseAnalysisAgent
 from src.agents.context import AnalysisContext
 from src.agents.schemas import AgentExecutionReport
+from src.anomaly_detection.schemas import AnomalyDetectionResult
 from src.anomaly_detection.statistical_detector import StatisticalAnomalyDetector
 
 
@@ -52,3 +53,25 @@ class StatisticalAgent(BaseAnalysisAgent):
             anomalies_count=anom_total,
             message=" | ".join(messages),
         )
+
+    def reverify(
+        self,
+        target_keys: Set[Tuple[str, Tuple[int, ...]]],
+        round_number: int,
+    ) -> List[AnomalyDetectionResult]:
+        """Повторна перевірка із чутливішим порогом Z-score та опційним аналізом пар."""
+        if self.status != "completed":
+            return []
+        cons = self.context.config.consensus
+        base_cfg = self.context.detection_config.statistical
+        sensitive_cfg = base_cfg.model_copy(
+            update={"z_score_threshold": min(base_cfg.z_score_threshold, cons.statistical_recheck_z_threshold)}
+        )
+        recheck_detector = StatisticalAnomalyDetector(config=sensitive_cfg)
+        raw = list(recheck_detector.detect_companies(self.context.company_features).results)
+        if self.context.pair_features:
+            raw.extend(recheck_detector.detect_pairs(self.context.pair_features).results)
+        filtered = self._filter_results_by_keys(raw, target_keys)
+        tagged = self._retag_results(filtered, extra_details={"reverification": True, "round": round_number})
+        self.context.reverification_results.setdefault(round_number, {})[self.agent_name] = tagged
+        return tagged

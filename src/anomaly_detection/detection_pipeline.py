@@ -11,6 +11,7 @@ from src.anomaly_detection.config import AnomalyDetectionConfig
 from src.anomaly_detection.data_loader import FeatureDataLoader
 from src.anomaly_detection.graph_detector import GraphAnomalyDetector
 from src.anomaly_detection.isolation_forest import IsolationForestDetector
+from src.anomaly_detection.one_class_svm import OneClassSVMDetector
 from src.anomaly_detection.result_repository import AnomalyResultRepository
 from src.anomaly_detection.schemas import (
     AnomalyDetectionResult,
@@ -39,6 +40,7 @@ class AnomalyDetectionPipeline:
         self.repository = AnomalyResultRepository(session_factory=self.session_factory)
 
         self.isolation_forest_detector = IsolationForestDetector(config=self.config.isolation_forest)
+        self.one_class_svm_detector = OneClassSVMDetector(config=self.config.one_class_svm)
         self.statistical_detector = StatisticalAnomalyDetector(config=self.config.statistical)
         self.graph_detector = GraphAnomalyDetector(config=self.config.graph)
 
@@ -47,6 +49,23 @@ class AnomalyDetectionPipeline:
         started_at = datetime.now(timezone.utc)
         companies, _ = self.loader.load_all()
         summary = self.isolation_forest_detector.detect(companies)
+        if save:
+            self.repository.save_run(
+                run_uuid=uuid4().hex,
+                detectors_executed=[summary.detector_name],
+                results=summary.results,
+                status="completed" if summary.status == "success" else summary.status,
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc),
+                notes=summary.message,
+            )
+        return summary
+
+    def run_one_class_svm(self, save: bool = False) -> DetectorRunSummary:
+        """Незалежний запуск додаткового ML-методу One-Class SVM."""
+        started_at = datetime.now(timezone.utc)
+        companies, _ = self.loader.load_all()
+        summary = self.one_class_svm_detector.detect(companies)
         if save:
             self.repository.save_run(
                 run_uuid=uuid4().hex,

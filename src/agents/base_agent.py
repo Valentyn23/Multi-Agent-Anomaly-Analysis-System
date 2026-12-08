@@ -3,11 +3,12 @@
 from abc import abstractmethod
 from datetime import datetime, timezone
 import logging
-from typing import Iterable, List, Literal
+from typing import Iterable, List, Literal, Optional, Set, Tuple
 
 import mesa
 
 from src.agents.context import AnalysisContext
+from src.agents.reputation import make_entity_key
 from src.agents.schemas import AgentExecutionReport, AgentStatus
 from src.anomaly_detection.schemas import AnomalyDetectionResult
 
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class BaseAnalysisAgent(mesa.Agent):
-    """Базовий агент на базі `mesa.Agent` із керуванням життєвим циклом і статусами."""
+    """Базовий агент на базі `mesa.Agent` із керуванням життєвим циклом, репутацією і статусами."""
 
     agent_name: str = "base_agent"
     agent_role: Literal["analytical", "fusion"] = "analytical"
@@ -24,13 +25,40 @@ class BaseAnalysisAgent(mesa.Agent):
         super().__init__(model)
         self.context = context
         self.status: AgentStatus = "pending"
+        self.trust_score: float = (
+            context.reputation_registry.get_trust(self.agent_name)
+            if context.reputation_registry is not None
+            else context.config.reputation.initial_trust_score
+        )
 
-    def _retag_results(self, results: Iterable[AnomalyDetectionResult]) -> List[AnomalyDetectionResult]:
+    def _retag_results(
+        self,
+        results: Iterable[AnomalyDetectionResult],
+        extra_details: Optional[dict] = None,
+    ) -> List[AnomalyDetectionResult]:
         """Адаптує результати детектора Етапу 7 під назву поточного агента."""
-        return [
-            r.model_copy(update={"detector_name": self.agent_name, "details": dict(r.details)})
-            for r in results
-        ]
+        adapted = []
+        for r in results:
+            det = dict(r.details)
+            if extra_details:
+                det.update(extra_details)
+            adapted.append(r.model_copy(update={"detector_name": self.agent_name, "details": det}))
+        return adapted
+
+    def _filter_results_by_keys(
+        self,
+        results: List[AnomalyDetectionResult],
+        target_keys: Set[Tuple[str, Tuple[int, ...]]],
+    ) -> List[AnomalyDetectionResult]:
+        return [r for r in results if make_entity_key(r) in target_keys]
+
+    def reverify(
+        self,
+        target_keys: Set[Tuple[str, Tuple[int, ...]]],
+        round_number: int,
+    ) -> List[AnomalyDetectionResult]:
+        """Повторна перевірка спірних об'єктів (перевизначається в агентах за потреби)."""
+        return []
 
     @abstractmethod
     def _execute(self) -> AgentExecutionReport:

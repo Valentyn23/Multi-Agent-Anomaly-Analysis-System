@@ -1,6 +1,6 @@
 """Агент машинного навчання (`MLAgent`), що інтегрує Isolation Forest Етапу 7."""
 
-from typing import Optional
+from typing import List, Optional, Set, Tuple
 
 import mesa
 
@@ -8,6 +8,7 @@ from src.agents.base_agent import BaseAnalysisAgent
 from src.agents.context import AnalysisContext
 from src.agents.schemas import AgentExecutionReport
 from src.anomaly_detection.isolation_forest import IsolationForestDetector
+from src.anomaly_detection.schemas import AnomalyDetectionResult
 
 
 class MLAgent(BaseAnalysisAgent):
@@ -39,3 +40,22 @@ class MLAgent(BaseAnalysisAgent):
             anomalies_count=summary.anomalies_count,
             message=summary.message,
         )
+
+    def reverify(
+        self,
+        target_keys: Set[Tuple[str, Tuple[int, ...]]],
+        round_number: int,
+    ) -> List[AnomalyDetectionResult]:
+        """Повторна перевірка ML-агентом із підвищеним порогом чутливості contamination."""
+        if self.status != "completed":
+            return []
+        cons = self.context.config.consensus
+        base_cfg = self.context.detection_config.isolation_forest
+        recheck_cfg = base_cfg.model_copy(
+            update={"contamination": max(float(base_cfg.contamination) if isinstance(base_cfg.contamination, float) else 0.1, cons.ml_recheck_contamination)}
+        )
+        summary = IsolationForestDetector(config=recheck_cfg).detect(self.context.company_features)
+        filtered = self._filter_results_by_keys(summary.results, target_keys)
+        tagged = self._retag_results(filtered, extra_details={"reverification": True, "round": round_number})
+        self.context.reverification_results.setdefault(round_number, {})[self.agent_name] = tagged
+        return tagged

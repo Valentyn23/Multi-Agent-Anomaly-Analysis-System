@@ -84,6 +84,30 @@ class FusionConfig(BaseModel):
     )
 
 
+class ReputationConfig(BaseModel):
+    """Параметри динамічної репутації (`trust_score`) та адаптивних ваг агентів."""
+
+    initial_trust_score: float = Field(default=0.5, ge=0.0, le=1.0)
+    min_trust_score: float = Field(default=0.1, ge=0.0, le=1.0)
+    max_trust_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    learning_rate: float = Field(default=0.20, gt=0.0, le=1.0)
+    min_weight: float = Field(default=0.10, gt=0.0, le=1.0)
+    max_weight: float = Field(default=0.60, gt=0.0, le=1.0)
+
+
+class ConsensusConfig(BaseModel):
+    """Параметри механізму колективного консенсусу та повторної перевірки."""
+
+    enabled: bool = Field(default=True)
+    max_reverification_rounds: int = Field(default=1, ge=0, le=3)
+    statistical_recheck_z_threshold: float = Field(default=2.0, gt=0.0)
+    graph_recheck_min_co_rate: float = Field(default=0.30, ge=0.0, le=1.0)
+    graph_recheck_score_threshold: float = Field(default=0.30, gt=0.0, le=1.0)
+    behavioral_recheck_win_rate: float = Field(default=0.65, ge=0.0, le=1.0)
+    behavioral_recheck_score_threshold: float = Field(default=0.30, gt=0.0, le=1.0)
+    ml_recheck_contamination: float = Field(default=0.15, gt=0.0, le=0.5)
+
+
 class MultiAgentConfig(BaseModel):
     """Зведена конфігурація мультиагентної системи Mesa (не дублює Етап 7)."""
 
@@ -94,3 +118,5 @@ class MultiAgentConfig(BaseModel):
     )
     behavioral: BehavioralAgentConfig = Field(default_factory=BehavioralAgentConfig)
     fusion: FusionConfig = Field(default_factory=FusionConfig)
+    reputation: ReputationConfig = Field(default_factory=ReputationConfig)
+    consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)

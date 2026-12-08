@@ -4,7 +4,12 @@
 """
 
 from src.database.models.address import Address
-from src.database.models.anomaly import AnalysisRun, AnomalyDetection
+from src.database.models.anomaly import (
+    AgentReputationHistory,
+    AnalysisRun,
+    AnomalyDetection,
+    ConsensusEvent,
+)
 from src.database.models.base import Base, TimestampMixin
 from src.database.models.bid import Bid
 from src.database.models.checkpoint import CollectorCheckpoint
@@ -34,4 +39,6 @@ __all__ = [
     "CompanyPairFeatures",
     "AnalysisRun",
     "AnomalyDetection",
+    "AgentReputationHistory",
+    "ConsensusEvent",
 ]
