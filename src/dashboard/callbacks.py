@@ -6,6 +6,7 @@ from dash import Input, Output, State, ctx, html, no_update
 import dash_bootstrap_components as dbc
 
 from src.dashboard.data_service import DashboardDataService
+from src.dashboard.explanation_builder import build_human_explanation, build_mesa_justification
 from src.dashboard.figures import (
     AGENT_DISPLAY_NAMES,
     build_agent_scores_bar_figure,
@@ -90,11 +91,349 @@ def render_overview_components(
     return html.Div(service_badges), stats_line, html.Div(warnings), runs_history, selector_options
 
 
-def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
-    """Форматує зрозумілу картку пояснення результату по обраній компанії або парі."""
+def _render_procurement_table(procurement_ctx: Dict[str, Any]) -> Any:
+    """Рендерить блок «Конкретні закупівлі та ціни» для компанії, пари або синтетичного стенду."""
+    if procurement_ctx.get("is_synthetic"):
+        return dbc.Alert(
+            procurement_ctx.get(
+                "synthetic_notice",
+                "Це синтетичний профіль із демонстраційного стенда [SYNTHETIC BENCHMARK] без реальних тендерів у БД.",
+            ),
+            color="light",
+            className="py-2 mb-2 border small text-secondary",
+        )
+
+    entity_type = procurement_ctx.get("entity_type", "company")
+    if entity_type == "company":
+        tenders = procurement_ctx.get("tenders") or []
+        if not tenders:
+            return dbc.Alert(
+                "У базі PostgreSQL поки не знайдено пов'язаних тендерів або договорів для цієї компанії.",
+                color="light",
+                className="py-2 mb-2 border small text-muted",
+            )
+        rows = []
+        for t in tenders[:12]:
+            title_cell = [
+                html.Div(t["title"][:110], className="fw-semibold"),
+                html.Div(
+                    f"{t['prozorro_id']} • CPV: {t['cpv_code']} • {t['procurement_method']}",
+                    className="text-muted",
+                    style={"fontSize": "0.74rem"},
+                ),
+            ]
+            if t.get("lot_title"):
+                title_cell.append(html.Div(f"Лот: {t['lot_title'][:70]}", className="text-info", style={"fontSize": "0.74rem"}))
+
+            bid_cell: List[Any] = [html.Div(t["bid_amount_fmt"])]
+            if t.get("is_winner"):
+                bid_cell.append(dbc.Badge("Перемога", color="success", className="mt-1"))
+
+            rows.append(
+                html.Tr(
+                    [
+                        html.Td(title_cell),
+                        html.Td(
+                            [
+                                html.Div(t["procuring_entity_name"][:70]),
+                                html.Div(f"ЄДРПОУ {t['procuring_entity_edrpou']}", className="text-muted", style={"fontSize": "0.73rem"}),
+                            ]
+                        ),
+                        html.Td([html.Div(t["date_created"]), html.Div(t["status"], className="text-muted", style={"fontSize": "0.73rem"})]),
+                        html.Td(t["expected_value_fmt"]),
+                        html.Td(bid_cell),
+                        html.Td(t["contract_amount_fmt"]),
+                    ]
+                )
+            )
+
+        return html.Div(
+            style={"overflowX": "auto"},
+            children=html.Table(
+                [
+                    html.Thead(
+                        html.Tr(
+                            [
+                                html.Th("Закупівля / CPV"),
+                                html.Th("Замовник"),
+                                html.Th("Дата / Статус"),
+                                html.Th("Очікувана вартість"),
+                                html.Th("Ставка компанії"),
+                                html.Th("Договір"),
+                            ]
+                        )
+                    ),
+                    html.Tbody(rows),
+                ],
+                className="procurement-table",
+            ),
+        )
+
+    # Пара компаній — спільні тендери з порівнянням ставок обох компаній
+    shared = procurement_ctx.get("shared_tenders") or []
+    if not shared:
+        return dbc.Alert(
+            "Для цієї пари в базі PostgreSQL не знайдено спільних торгів зі ставками обох компаній.",
+            color="light",
+            className="py-2 mb-2 border small text-muted",
+        )
+    a_edr = procurement_ctx.get("company_a_edrpou", "A")
+    b_edr = procurement_ctx.get("company_b_edrpou", "B")
+    rows = []
+    for st in shared[:12]:
+        diff_cell: List[Any] = [
+            dbc.Badge(
+                f"{st['price_diff_pct']:.2f}%",
+                color="danger" if st["price_diff_pct"] <= 3.0 else "secondary",
+            )
+        ]
+        if st.get("is_sync_bid") and st.get("bid_time_diff_minutes") is not None:
+            diff_cell.append(
+                html.Div(
+                    dbc.Badge(f"Δt {st['bid_time_diff_minutes']:.0f} хв", color="warning", text_color="dark"),
+                    className="mt-1",
+                )
+            )
+        rows.append(
+            html.Tr(
+                [
+                    html.Td(
+                        [
+                            html.Div(st["title"][:100], className="fw-semibold"),
+                            html.Div(
+                                f"{st['prozorro_id']} • CPV: {st['cpv_code']} • {st['date_created']} ({st['status']})",
+                                className="text-muted",
+                                style={"fontSize": "0.73rem"},
+                            ),
+                        ]
+                    ),
+                    html.Td(st["procuring_entity_name"][:60]),
+                    html.Td(st["expected_value_fmt"]),
+                    html.Td(st["bid_a_fmt"]),
+                    html.Td(st["bid_b_fmt"]),
+                    html.Td(diff_cell),
+                    html.Td([html.Div(st["winner_label"]), html.Div(st["contract_amount_fmt"], className="text-muted", style={"fontSize": "0.73rem"})]),
+                ]
+            )
+        )
+
+    return html.Div(
+        style={"overflowX": "auto"},
+        children=html.Table(
+            [
+                html.Thead(
+                    html.Tr(
+                        [
+                            html.Th("Спільна закупівля / CPV"),
+                            html.Th("Замовник"),
+                            html.Th("Очікувана вартість"),
+                            html.Th(f"Ставка A ({a_edr})"),
+                            html.Th(f"Ставка B ({b_edr})"),
+                            html.Th("Різниця"),
+                            html.Th("Переможець / Договір"),
+                        ]
+                    )
+                ),
+                html.Tbody(rows),
+            ],
+            className="procurement-table",
+        ),
+    )
+
+
+def render_mesa_rationale(justification: Dict[str, Any]) -> Any:
+    """Рендерить блок обґрунтування вибору мультиагентного підходу та Mesa 3.5.4 на Вкладці 5."""
+    why_mas = justification.get("why_multi_agent") or []
+    why_mesa = justification.get("why_mesa") or []
+    evidence = justification.get("observed_evidence") or []
+
+    return dbc.Card(
+        [
+            dbc.CardHeader("Обґрунтування вибору мультиагентного підходу та фреймворку Mesa 3.5.4"),
+            dbc.CardBody(
+                [
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                [
+                                    html.H6("Чому мультиагентна система краща за поодинокі моделі та статичні ансамблі", className="text-primary fw-bold"),
+                                    html.Ul([html.Li(item, className="mb-1") for item in why_mas], className="small mb-2"),
+                                ],
+                                md=6,
+                            ),
+                            dbc.Col(
+                                [
+                                    html.H6("Чому для реалізації обрано саме Mesa 3.5.4", className="text-primary fw-bold"),
+                                    html.Ul([html.Li(item, className="mb-1") for item in why_mesa], className="small mb-2"),
+                                ],
+                                md=6,
+                            ),
+                        ]
+                    ),
+                    dbc.Alert(
+                        [
+                            html.Strong("Підтвердження фактичними даними поточного порівняння:"),
+                            html.Ul([html.Li(ev, className="mb-1") for ev in evidence], className="mb-0 mt-1 small"),
+                        ],
+                        color="info",
+                        className="py-2 mb-0 mt-2",
+                    ),
+                ]
+            ),
+        ],
+        className="section-card",
+    )
+
+
+def _format_phone_display(phone: Optional[str]) -> str:
+    if not phone:
+        return "Не вказано в Prozorro"
+    s = str(phone).strip()
+    if s.startswith("380") and len(s) == 12:
+        return f"+{s[:3]} ({s[3:5]}) {s[5:8]}-{s[8:10]}-{s[10:12]}"
+    return f"+{s}" if s.isdigit() and not s.startswith("+") else s
+
+
+def _render_company_profile_card(procurement_ctx: Dict[str, Any]) -> Any:
+    """Рендерить картку з повними реквізитами, контактами (телефон, email), адресою та керівниками."""
+    if procurement_ctx.get("is_synthetic") or not procurement_ctx.get("found"):
+        return None
+
+    entity_type = procurement_ctx.get("entity_type", "company")
+    aff = procurement_ctx.get("affiliations") or {}
+
+    if entity_type == "company":
+        phone_str = _format_phone_display(aff.get("contact_phone"))
+        email_str = aff.get("contact_email") or "Не вказано в Prozorro"
+        addr_str = aff.get("address") or "Не вказано в Prozorro"
+        officers = aff.get("officers") or []
+        officers_str = (
+            ", ".join(f"{o['full_name']} ({o['role']})" for o in officers)
+            if officers
+            else "Дані відсутні в БД"
+        )
+        feats = procurement_ctx.get("features") or {}
+        stats_str = (
+            f"Участей: {feats.get('total_participations', 0)} • "
+            f"Перемог: {feats.get('total_wins', 0)} ({int(round(float(feats.get('win_rate', 0.0)) * 100))}%) • "
+            f"Сер. конкурентів: {feats.get('avg_competitors', 0)}"
+            if feats
+            else "—"
+        )
+
+        match_badges: List[Any] = []
+        for sc in aff.get("shared_contact_companies") or []:
+            match_badges.append(
+                dbc.Badge(
+                    f"Спільний {sc['contact_type']} ({sc['contact_value']}) із {sc['company_label']}",
+                    color="danger",
+                    className="me-1 mb-1 text-wrap text-start",
+                )
+            )
+        for sa in aff.get("shared_address_companies") or []:
+            match_badges.append(
+                dbc.Badge(
+                    f"Спільна адреса із {sa}",
+                    color="warning",
+                    text_color="dark",
+                    className="me-1 mb-1 text-wrap text-start",
+                )
+            )
+        for so in aff.get("shared_officer_companies") or []:
+            match_badges.append(
+                dbc.Badge(
+                    f"Спільний керівник {so['person_name']} із {so['company_label']}",
+                    color="danger",
+                    className="me-1 mb-1 text-wrap text-start",
+                )
+            )
+
+        partners = procurement_ctx.get("partners") or []
+        partners_str = (
+            "; ".join(
+                f"{p['name']} (ЄДРПОУ {p['edrpou']}, спільних торгів: {p['co_participation_count']})"
+                for p in partners[:4]
+            )
+            if partners
+            else "Немає зафіксованих спільних учасників"
+        )
+
+        rows = [
+            html.Tr([html.Th("Повна назва", style={"width": "28%"}), html.Td(procurement_ctx.get("company_name") or "—", className="fw-semibold")]),
+            html.Tr([html.Th("ЄДРПОУ / Статус"), html.Td(f"{procurement_ctx.get('company_edrpou', '—')} • {procurement_ctx.get('company_status', 'active')}")]),
+            html.Tr([html.Th("Телефон (Prozorro)"), html.Td(phone_str)]),
+            html.Tr([html.Th("Email (Prozorro)"), html.Td(email_str)]),
+            html.Tr([html.Th("Юридична адреса"), html.Td(addr_str)]),
+            html.Tr([html.Th("Керівники / Контактні особи"), html.Td(officers_str)]),
+            html.Tr([html.Th("Статистика в торгах"), html.Td(stats_str)]),
+            html.Tr([html.Th("Часті партнери по торгах"), html.Td(partners_str)]),
+        ]
+        if match_badges:
+            rows.append(html.Tr([html.Th("Прямі збіги / Афілійованість"), html.Td(html.Div(match_badges))]))
+
+        return html.Div(
+            className="mb-3",
+            children=[
+                html.Div("Реквізити, контакти та профіль компанії", className="explanation-section-title"),
+                html.Table(html.Tbody(rows), className="procurement-table"),
+            ],
+        )
+
+    # Пара компаній — порівняльна картка реквізитів обох учасників
+    prof_a = procurement_ctx.get("company_a_profile") or {}
+    prof_b = procurement_ctx.get("company_b_profile") or {}
+
+    def _profile_col(title: str, prof: Dict[str, Any]) -> dbc.Col:
+        officers_list = prof.get("officers") or []
+        return dbc.Col(
+            dbc.Card(
+                dbc.CardBody(
+                    [
+                        html.Div(title, className="small text-muted fw-semibold"),
+                        html.Div(prof.get("name") or "—", className="fw-bold small mb-1"),
+                        html.Div(f"ЄДРПОУ: {prof.get('edrpou') or '—'} ({prof.get('status') or 'active'})", className="small"),
+                        html.Div(f"Телефон: {_format_phone_display(prof.get('contact_phone'))}", className="small"),
+                        html.Div(f"Email: {prof.get('contact_email') or 'Не вказано в Prozorro'}", className="small"),
+                        html.Div(f"Адреса: {prof.get('address') or 'Не вказано в Prozorro'}", className="small text-muted"),
+                        html.Div(
+                            f"Керівники / Контактні особи: {', '.join(officers_list) if officers_list else 'Дані відсутні в БД'}",
+                            className="small text-muted",
+                        ),
+                    ],
+                    className="p-2",
+                ),
+                className="border h-100",
+            ),
+            md=6,
+            className="mb-2",
+        )
+
+    shared_badges: List[Any] = []
+    for sc in aff.get("shared_contacts") or []:
+        shared_badges.append(dbc.Badge(f"Збіг контакту: {sc}", color="danger", className="me-1 mb-1"))
+    if aff.get("shared_address"):
+        shared_badges.append(dbc.Badge(f"Спільна адреса: {aff['shared_address']}", color="warning", text_color="dark", className="me-1 mb-1"))
+    for so in aff.get("shared_officers") or []:
+        shared_badges.append(dbc.Badge(f"Спільний керівник: {so}", color="danger", className="me-1 mb-1"))
+
+    return html.Div(
+        className="mb-3",
+        children=[
+            html.Div("Реквізити та контакти обох компаній пари", className="explanation-section-title"),
+            dbc.Row([_profile_col("Компанія A", prof_a), _profile_col("Компанія B", prof_b)]),
+            html.Div(shared_badges, className="mt-1") if shared_badges else None,
+        ],
+    )
+
+
+def render_entity_explanation(
+    entity_row: Optional[Dict[str, Any]],
+    explainability_bundle: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Форматує картку пояснюваності у порядку: 1) Людське обґрунтування → 2) Реальні закупівлі → 3) Технічні оцінки агентів."""
     if not entity_row:
         return dbc.Alert(
-            "Оберіть будь-який рядок у таблиці зліва — тут з'явиться детальне пояснення голосів агентів.",
+            "Оберіть будь-який рядок у таблиці зліва — тут з'явиться зрозуміле текстове обґрунтування, реальні закупівлі Prozorro та оцінки агентів.",
             color="light",
             className="mb-2 border",
         )
@@ -103,8 +442,61 @@ def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
     risk_ua = RISK_LABELS_UA.get(risk, risk)
     badge_color = {"high": "danger", "medium": "warning", "low": "success"}.get(risk, "secondary")
 
+    bundle = explainability_bundle or {}
+    procurement_ctx = bundle.get("procurement_context") or {
+        "is_synthetic": False,
+        "entity_type": entity_row.get("entity_type", "company"),
+        "tenders": [],
+        "shared_tenders": [],
+        "affiliations": {},
+        "partners": [],
+    }
+    human = bundle.get("human_explanation") or build_human_explanation(entity_row, procurement_ctx)
+
+    # Блок 1: Людське текстове обґрунтування (на першому місці)
+    reasons_list = html.Ul(
+        [html.Li(r, className="mb-1") for r in (human.get("key_reasons") or [])],
+        className="small mb-0 mt-2",
+    )
+    human_block = html.Div(
+        [
+            html.Div(
+                [
+                    html.H5(entity_row.get("label", ""), className="mb-1"),
+                    dbc.Badge(risk_ua, color=badge_color, className="me-2 px-2 py-1"),
+                    dbc.Badge("[SYNTHETIC BENCHMARK]", color="warning", className="me-2")
+                    if procurement_ctx.get("is_synthetic")
+                    else None,
+                ],
+                className="mb-2",
+            ),
+            dbc.Alert(
+                [
+                    html.Div(human.get("headline", ""), className="fw-semibold mb-1"),
+                    html.Div(human.get("summary", ""), className="small"),
+                    reasons_list,
+                ],
+                color="danger" if risk == "high" else ("warning" if risk == "medium" else "light"),
+                className="py-2 px-3 mb-2 border",
+            ),
+        ]
+    )
+
+    # Блок 1.5: Реквізити, контакти (телефони, email), адреса та керівники
+    profile_block = _render_company_profile_card(procurement_ctx)
+
+    # Блок 2: Конкретні закупівлі та ціни Prozorro
+    procurement_block = html.Div(
+        [
+            html.Div("Конкретні закупівлі та ціни (Prozorro)", className="explanation-section-title"),
+            _render_procurement_table(procurement_ctx),
+        ]
+    )
+
+    # Блок 3: Технічний блок (рішення моделей та агентів — у самому кінці)
     breakdown = entity_row.get("detector_breakdown") or {}
     applied_trusts = entity_row.get("applied_trust_scores") or {}
+    effective_weights = entity_row.get("effective_weights") or {}
     norm_scores = entity_row.get("normalized_scores") or {}
 
     table_rows = []
@@ -126,6 +518,7 @@ def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
             )
         )
         trust_val = applied_trusts.get(clean_name)
+        weight_val = effective_weights.get(clean_name)
         score_shown = norm_scores.get(clean_name, data.get("anomaly_score"))
         reason_txt = str(data.get("reason", ""))
         if st == "insufficient_data":
@@ -137,7 +530,23 @@ def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
                     html.Td(verdict),
                     html.Td(f"{float(score_shown):.2f}" if (st == "success" and score_shown is not None) else "—"),
                     html.Td(f"{float(trust_val):.2f}" if trust_val is not None else "—"),
+                    html.Td(f"{float(weight_val):.2f}" if weight_val is not None else "—"),
                     html.Td(reason_txt, className="text-muted"),
+                ]
+            )
+        )
+
+    # Додаємо підсумковий рядок Координатора (FusionAgent), якщо ще не в breakdown
+    if "fusion_agent" not in breakdown and entity_row.get("normalized_scores"):
+        table_rows.append(
+            html.Tr(
+                [
+                    html.Td(AGENT_DISPLAY_NAMES["fusion_agent"], className="fw-bold"),
+                    html.Td(dbc.Badge(risk_ua, color=badge_color)),
+                    html.Td(f"{float(entity_row.get('score', 0.0)):.2f}", className="fw-bold"),
+                    html.Td("—"),
+                    html.Td("—"),
+                    html.Td(str(entity_row.get("reason", "")), className="text-muted"),
                 ]
             )
         )
@@ -147,7 +556,7 @@ def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
     if consensus_ev:
         consensus_block = dbc.Alert(
             [
-                html.Strong("Спрацювала повторна перевірка (Консенсус): "),
+                html.Strong("Консенсусна переперевірка (reverify): "),
                 html.Div(str(consensus_ev.get("trigger_reason", "")), className="small mt-1"),
                 html.Div(f"ДО переперевірки: {_fmt_scores_inline(consensus_ev.get('initial_scores'))}", className="small mt-1"),
                 html.Div(f"ПІСЛЯ переперевірки: {_fmt_scores_inline(consensus_ev.get('reverified_scores'))}", className="small fw-semibold"),
@@ -158,40 +567,42 @@ def render_entity_explanation(entity_row: Optional[Dict[str, Any]]) -> Any:
 
     agreement = entity_row.get("agreement_ratio")
     agreement_txt = f" • Погодженість агентів: {int(round(float(agreement) * 100))}%" if agreement is not None else ""
-
-    return html.Div(
-        [
+    technical_block = html.Div(
+        className="technical-panel",
+        children=[
+            html.Div("Рішення моделей та агентів (числові оцінки)", className="explanation-section-title mt-0"),
             html.Div(
-                [
-                    html.H5(entity_row.get("label", ""), className="mb-1"),
-                    dbc.Badge(risk_ua, color=badge_color, className="me-2 px-2 py-1"),
-                    html.Span(f"Бал ризику: {entity_row.get('score')}{agreement_txt}", className="small text-secondary fw-semibold"),
-                ],
-                className="mb-2",
+                f"Підсумковий бал ризику: {entity_row.get('score')}{agreement_txt}",
+                className="small text-secondary fw-semibold mb-2",
             ),
-            dbc.Alert(entity_row.get("reason", ""), color="light", className="py-2 mb-2 border small"),
             consensus_block,
-            html.Table(
-                [
-                    html.Thead(
-                        html.Tr(
-                            [
-                                html.Th("Агент / Детектор"),
-                                html.Th("Вердикт"),
-                                html.Th("Бал"),
-                                html.Th("Довіра"),
-                                html.Th("Пояснення"),
-                            ]
-                        )
-                    ),
-                    html.Tbody(table_rows),
-                ],
-                className="agent-table",
+            html.Div(
+                style={"overflowX": "auto"},
+                children=html.Table(
+                    [
+                        html.Thead(
+                            html.Tr(
+                                [
+                                    html.Th("Агент / Детектор"),
+                                    html.Th("Вердикт"),
+                                    html.Th("Бал"),
+                                    html.Th("Довіра"),
+                                    html.Th("Вага"),
+                                    html.Th("Технічне пояснення"),
+                                ]
+                            )
+                        ),
+                        html.Tbody(table_rows),
+                    ],
+                    className="agent-table",
+                ),
             )
             if table_rows
             else html.Div("Деталізація по агентах відсутня.", className="text-muted small"),
-        ]
+        ],
     )
+
+    return html.Div([b for b in (human_block, profile_block, procurement_block, technical_block) if b is not None])
 
 
 def register_callbacks(app: Any, service: DashboardDataService) -> None:
@@ -316,7 +727,6 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         State("run-min-votes", "value"),
         State("run-threshold", "value"),
         State("run-seed", "value"),
-        State("run-sensitivity-dropdown", "value"),
         State("saved-run-selector", "value"),
         State("store-overview-tick", "data"),
         State("store-current-run", "data"),
@@ -332,7 +742,6 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         min_votes: Optional[int],
         threshold: Optional[float],
         seed: Optional[int],
-        sensitivity_preset: Optional[str],
         selected_run_id: Optional[int],
         tick: int,
         existing_payload: Optional[Dict[str, Any]],
@@ -373,7 +782,7 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
                     min_votes=int(min_votes or 2),
                     anomaly_threshold=float(threshold or 0.35),
                     synthetic_seed=int(seed or 42),
-                    sensitivity_preset=sensitivity_preset or "small_dataset",
+                    sensitivity_preset="standard",
                 )
             except Exception as exc:
                 return no_update, dbc.Alert(f"Помилка запуску: {exc}", color="danger", className="py-2 small"), no_update, no_update, no_update, no_update
@@ -436,12 +845,14 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         Input("filter-risk-level", "value"),
         Input("filter-status", "value"),
         Input("filter-min-score", "value"),
+        Input("filter-search-query", "value"),
     )
     def filter_entities_table(
         run_payload: Optional[Dict[str, Any]],
         risk_levels: Optional[List[str]],
         statuses: Optional[List[str]],
         min_score: Optional[float],
+        search_query: Optional[str] = None,
     ):
         if not run_payload or not run_payload.get("entity_rows"):
             return [], [], [], []
@@ -450,6 +861,7 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         allowed_risks = set(risk_levels or [])
         allowed_statuses = set(statuses or [])
         score_floor = float(min_score or 0.0)
+        query_norm = str(search_query or "").strip().lower()
 
         filtered = []
         for r in all_rows:
@@ -458,6 +870,8 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
             if allowed_statuses and r["status"] not in allowed_statuses:
                 continue
             if float(r["score"]) < score_floor:
+                continue
+            if query_norm and query_norm not in str(r.get("label", "")).lower():
                 continue
             agr = r.get("agreement_ratio")
             filtered.append(
@@ -500,7 +914,13 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
 
         ekey = table_data[idx]["entity_key"]
         full_row = next((r for r in run_payload.get("entity_rows", []) if r["entity_key"] == ekey), None)
-        return render_entity_explanation(full_row), build_agent_scores_bar_figure(full_row or {})
+        if full_row is None:
+            return render_entity_explanation(None), build_agent_scores_bar_figure({})
+        bundle = service.get_entity_explainability_bundle(
+            full_row,
+            is_synthetic=bool(run_payload.get("is_synthetic")),
+        )
+        return render_entity_explanation(full_row, explainability_bundle=bundle), build_agent_scores_bar_figure(full_row)
 
     @app.callback(
         Output("feedback-result-banner", "children"),
@@ -608,9 +1028,25 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
             f"зв'язків: {graph_data['edges_count']}{hidden_note}"
         )
         chosen_layout = layout_name or "cose"
-        layout_cfg: Dict[str, Any] = {"name": chosen_layout, "padding": 30}
+        layout_cfg: Dict[str, Any] = {"name": chosen_layout, "padding": 50}
         if chosen_layout == "cose":
-            layout_cfg.update({"nodeRepulsion": 9000, "idealEdgeLength": 115, "animate": False})
+            layout_cfg.update(
+                {
+                    "nodeRepulsion": 500000,
+                    "idealEdgeLength": 170,
+                    "nodeOverlap": 32,
+                    "componentSpacing": 120,
+                    "gravity": 0.25,
+                    "numIter": 1000,
+                    "animate": False,
+                }
+            )
+        elif chosen_layout == "circle":
+            layout_cfg.update({"avoidOverlap": True, "spacingFactor": 1.35})
+        elif chosen_layout == "grid":
+            layout_cfg.update({"avoidOverlap": True, "spacingFactor": 1.4})
+        elif chosen_layout == "breadthfirst":
+            layout_cfg.update({"avoidOverlap": True, "spacingFactor": 1.45})
         return graph_data["elements"], layout_cfg, badge_text
 
     @app.callback(
@@ -622,21 +1058,40 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         node_data: Optional[Dict[str, Any]],
         edge_data: Optional[Dict[str, Any]],
     ):
-        trig = ctx.triggered_id
-        if trig == "participants-cytoscape" and node_data:
+        trig_props = set((ctx.triggered_prop_ids or {}).keys())
+        if "participants-cytoscape.tapEdgeData" in trig_props and edge_data:
+            edge_type_map = {
+                "CO_PARTICIPATED": "Спільна участь у торгах",
+                "SHARED_ADDRESS": "Спільна юридична адреса",
+                "SHARED_OFFICER": "Спільна контактна особа / керівник",
+                "SAME_CONTACT": "Спільний телефон / email",
+            }
+            etype = str(edge_data.get("edge_type", ""))
+            return html.Div(
+                [
+                    html.H6(edge_type_map.get(etype, etype), className="fw-bold"),
+                    html.Div(str(edge_data.get("label", "")), className="small"),
+                ]
+            )
+        if ("participants-cytoscape.tapNodeData" in trig_props or not trig_props) and node_data:
             risk = str(node_data.get("risk_level", "low"))
             return html.Div(
                 [
-                    html.H6(node_data.get("full_label", node_data.get("label", ""))),
-                    html.Div(f"ЄДРПОУ: {node_data.get('edrpou', '—')}"),
-                    html.Div(f"Оцінка ризику: {RISK_LABELS_UA.get(risk, risk)} (бал {node_data.get('score', 0.0)})"),
+                    html.H6(node_data.get("full_label", node_data.get("label", "")), className="fw-bold"),
+                    html.Div(f"ЄДРПОУ: {node_data.get('edrpou', '—')}", className="small"),
+                    html.Div(f"Телефон: {_format_phone_display(node_data.get('contact_phone'))}", className="small"),
+                    html.Div(f"Email: {node_data.get('contact_email') or 'Не вказано в Prozorro'}", className="small"),
+                    html.Div(
+                        f"Оцінка ризику: {RISK_LABELS_UA.get(risk, risk)} (бал {node_data.get('score', 0.0)})",
+                        className="small fw-semibold mt-1",
+                    ),
                 ]
             )
         if edge_data:
             return html.Div(
                 [
-                    html.H6(f"Тип зв'язку: {edge_data.get('edge_type', '')}"),
-                    html.Div(f"Опис: {edge_data.get('label', '')}"),
+                    html.H6(f"Тип зв'язку: {edge_data.get('edge_type', '')}", className="fw-bold"),
+                    html.Div(str(edge_data.get("label", "")), className="small"),
                 ]
             )
         return "Натисніть мишкою на будь-яку компанію чи лінію зв'язку на графі зліва."
@@ -647,16 +1102,28 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
         Output("comparison-metrics-chart", "figure"),
         Output("comparison-runtime-chart", "figure"),
         Output("comparison-results-table", "data"),
+        Output("comparison-mesa-rationale-box", "children"),
         Input("btn-run-comparison", "n_clicks"),
         State("compare-source-dropdown", "value"),
         State("compare-seed-input", "value"),
-        prevent_initial_call=True,
     )
     def handle_experiment_comparison(
-        _n_clicks: Optional[int],
+        n_clicks: Optional[int],
         source: Optional[str],
         seed: Optional[int],
     ):
+        if not n_clicks:
+            # При першому відкритті вкладки одразу показуємо архітектурне обґрунтування Mesa
+            default_just = build_mesa_justification({})
+            return (
+                no_update,
+                no_update,
+                build_comparison_metrics_figure([], has_ground_truth=False),
+                build_comparison_runtime_figure([]),
+                [],
+                render_mesa_rationale(default_just),
+            )
+
         comp_res = service.run_comparison(
             source=source or "database",
             synthetic_seed=int(seed or 42),
@@ -705,4 +1172,5 @@ def register_callbacks(app: Any, service: DashboardDataService) -> None:
             }
             for a in approaches
         ]
-        return comp_res, html.Div(alerts), metrics_fig, runtime_fig, table_rows
+        rationale_card = render_mesa_rationale(comp_res.get("mesa_justification") or build_mesa_justification(comp_res))
+        return comp_res, html.Div(alerts), metrics_fig, runtime_fig, table_rows, rationale_card

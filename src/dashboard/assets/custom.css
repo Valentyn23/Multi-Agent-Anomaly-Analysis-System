@@ -130,3 +130,43 @@ body {
     border-bottom: 1px solid #f1f5f9;
     vertical-align: top;
 }
+
+.explanation-section-title {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin-top: 14px;
+    margin-bottom: 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.procurement-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8rem;
+    margin-top: 4px;
+}
+
+.procurement-table th {
+    background-color: #f1f5f9;
+    color: #334155;
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid #cbd5e1;
+    font-weight: 600;
+}
+
+.procurement-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: top;
+}
+
+.technical-panel {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-top: 14px;
+}

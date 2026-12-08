@@ -36,10 +36,14 @@ class TenderParser:
             max_length=512,
             default=default_name,
         )
+        contact_point = DataNormalizer.normalize_contact_point(org.get("contactPoint"))
         return {
             "edrpou": edrpou,
             "name": name or default_name,
             "address": DataNormalizer.normalize_address(org.get("address")),
+            "contact_name": contact_point.get("name"),
+            "contact_phone": contact_point.get("telephone"),
+            "contact_email": contact_point.get("email"),
         }
 
     @classmethod

@@ -171,6 +171,20 @@ class CompanyPairFeatures(Base, TimestampMixin):
         nullable=False,
         comment="Кількість спільних сусідів двох компаній у графі учасників",
     )
+    shared_contact_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        comment="Кількість спільних нормалізованих контактів (телефон/email) пари компаній",
+    )
+    sync_bid_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        comment="Кількість спільних лотів/тендерів із поданням ставок у межах <= 15 хв",
+    )
 
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

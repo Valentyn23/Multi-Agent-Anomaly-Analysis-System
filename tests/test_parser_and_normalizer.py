@@ -58,6 +58,20 @@ class TestDataNormalizer(unittest.TestCase):
         self.assertIsNotNone(addr)
         self.assertIn("Новозабарська", addr["full_address"])
 
+    def test_normalize_contact_point_phone_and_email(self):
+        self.assertEqual(DataNormalizer.normalize_phone("+38 (050) 111-22-33"), "380501112233")
+        self.assertEqual(DataNormalizer.normalize_phone("050 111 22 33"), "380501112233")
+        self.assertIsNone(DataNormalizer.normalize_phone("123"))
+        self.assertEqual(DataNormalizer.normalize_email("  Info@Example.COM "), "info@example.com")
+        self.assertIsNone(DataNormalizer.normalize_email("invalid-email"))
+
+        cp = DataNormalizer.normalize_contact_point({
+            "telephone": "+38(067) 555-44-33",
+            "email": "Sales@Firm.UA",
+        })
+        self.assertEqual(cp["telephone"], "380675554433")
+        self.assertEqual(cp["email"], "sales@firm.ua")
+
 
 class TestTenderParserFixtures(unittest.TestCase):
     """Тести розбору реальних структур Prozorro з JSON-фікстур."""
@@ -97,6 +111,18 @@ class TestTenderParserFixtures(unittest.TestCase):
         ct_by_lot = {c["lot_prozorro_id"]: c["supplier"]["edrpou"] for c in parsed["contracts"]}
         self.assertEqual(ct_by_lot["5e59c05607ec4ae296cce9b477c2e601"], "77220001")
         self.assertEqual(ct_by_lot["5e59c05607ec4ae296cce9b477c2e602"], "77220002")
+
+    def test_parse_tenderer_contact_point(self):
+        payload = load_fixture("tender_single_lot.json")
+        payload["data"]["bids"][0]["tenderers"][0]["contactPoint"] = {
+            "name": "Іван",
+            "telephone": "+38 (050) 999-88-77",
+            "email": "bid1@company.ua",
+        }
+        parsed = TenderParser.parse_tender_payload(payload)
+        first_company = parsed["bids"][0]["company"]
+        self.assertEqual(first_company["contact_phone"], "380509998877")
+        self.assertEqual(first_company["contact_email"], "bid1@company.ua")
 
     def test_parse_reporting_without_bids(self):
         parsed = TenderParser.parse_tender_payload(load_fixture("tender_reporting.json"))

@@ -2,7 +2,7 @@
 
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence, Set
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,6 +16,7 @@ from src.collectors.prozorro_client import ProzorroClient
 from src.database.graph_projection import project_postgres_to_neo4j
 from src.database.neo4j import get_neo4j_session
 from src.database.postgres import get_session_factory
+from src.features.feature_pipeline import FeaturePipeline
 
 logger = logging.getLogger(__name__)
 
@@ -67,21 +68,47 @@ class ProzorroCollector:
 
         return stats
 
+    @staticmethod
+    def _normalize_cpv_prefixes(cpv_prefixes: Optional[Sequence[str] | str]) -> tuple[str, ...]:
+        if not cpv_prefixes:
+            return ()
+        raw_items = cpv_prefixes.split(",") if isinstance(cpv_prefixes, str) else list(cpv_prefixes)
+        cleaned = [str(item).strip() for item in raw_items if str(item).strip()]
+        return tuple(dict.fromkeys(cleaned))
+
+    @staticmethod
+    def _normalize_edrpou_filter(edrpous: Optional[Sequence[str] | str]) -> Set[str]:
+        if not edrpous:
+            return set()
+        raw_items = edrpous.split(",") if isinstance(edrpous, str) else list(edrpous)
+        result: Set[str] = set()
+        for item in raw_items:
+            norm = DataNormalizer.normalize_edrpou(item)
+            if norm:
+                result.add(norm)
+        return result
+
     def _process_feed_page(
         self,
         session: Session,
         feed_page: Dict[str, Any],
         only_competitive_completed: bool = False,
         max_to_save: Optional[int] = None,
+        cpv_prefixes: Optional[Sequence[str] | str] = None,
+        procuring_entity_edrpous: Optional[Sequence[str] | str] = None,
     ) -> Dict[str, Any]:
         """Обробляє одну сторінку стрічки в межах активної транзакції PostgreSQL."""
         items = feed_page.get("data") or []
         next_offset_raw = (feed_page.get("next_page") or {}).get("offset")
         next_offset = str(next_offset_raw) if next_offset_raw else None
 
+        norm_cpv = self._normalize_cpv_prefixes(cpv_prefixes)
+        norm_edrpous = self._normalize_edrpou_filter(procuring_entity_edrpous)
+
         saved_new = 0
         updated_existing = 0
         skipped_non_competitive = 0
+        skipped_by_filter = 0
         lots_saved = 0
         bids_saved = 0
         contracts_saved = 0
@@ -100,12 +127,29 @@ class ProzorroCollector:
                 if item_status != "complete" or item_method not in ("open", "selective"):
                     skipped_non_competitive += 1
                     continue
+            if norm_edrpous and isinstance(item.get("procuringEntity"), dict):
+                feed_pe_id = ((item.get("procuringEntity") or {}).get("identifier") or {}).get("id")
+                norm_feed_pe = DataNormalizer.normalize_edrpou(feed_pe_id)
+                if norm_feed_pe and norm_feed_pe not in norm_edrpous:
+                    skipped_by_filter += 1
+                    continue
             try:
                 payload = self.client.get_tender_details(tender_uuid)
                 parsed = TenderParser.parse_tender_payload(payload)
-                if only_competitive_completed and not parsed.bids:
+                if only_competitive_completed and not parsed.get("bids"):
                     skipped_non_competitive += 1
                     continue
+                if norm_cpv:
+                    cpv_code = str((parsed.get("tender") or {}).get("cpv_code") or "").strip()
+                    if not cpv_code or not any(cpv_code.startswith(pref) for pref in norm_cpv):
+                        skipped_by_filter += 1
+                        continue
+                if norm_edrpous:
+                    pe_edrpou = str((parsed.get("procuring_entity") or {}).get("edrpou") or "").strip()
+                    if pe_edrpou not in norm_edrpous:
+                        skipped_by_filter += 1
+                        continue
+
                 stats = EntityMapper.save_parsed_tender(session, parsed)
 
                 if stats["is_update"]:
@@ -144,6 +188,7 @@ class ProzorroCollector:
             "saved_new": saved_new,
             "updated_existing": updated_existing,
             "skipped_non_competitive": skipped_non_competitive,
+            "skipped_by_filter": skipped_by_filter,
             "total_processed": processed,
             "lots_saved": lots_saved,
             "bids_saved": bids_saved,
@@ -198,9 +243,14 @@ class ProzorroCollector:
         offset: Optional[str] = None,
         project_to_neo4j: bool = False,
         only_competitive_completed: bool = False,
+        cpv_prefixes: Optional[Sequence[str] | str] = None,
+        procuring_entity_edrpous: Optional[Sequence[str] | str] = None,
     ) -> Dict[str, Any]:
         """Інкрементально завантажує потік закупівель через PaginationManager із посторінковим commit."""
         start_time = time.perf_counter()
+        norm_cpv = self._normalize_cpv_prefixes(cpv_prefixes)
+        norm_edrpous = self._normalize_edrpou_filter(procuring_entity_edrpous)
+        has_filters = bool(only_competitive_completed or norm_cpv or norm_edrpous)
 
         session: Session = self.session_factory()
         try:
@@ -213,17 +263,24 @@ class ProzorroCollector:
         finally:
             session.close()
 
+        opt_fields: Optional[list[str]] = None
+        if has_filters:
+            opt_fields = ["status", "procurementMethod"]
+            if norm_edrpous:
+                opt_fields.append("procuringEntity")
+
         paginator = PaginationManager(
             client=self.client,
             batch_size=page_size,
             descending=not forward,
-            opt_fields=["status", "procurementMethod"] if only_competitive_completed else None,
+            opt_fields=opt_fields,
         )
 
         pages_processed = 0
         total_saved_new = 0
         total_updated = 0
         total_skipped = 0
+        total_skipped_filter = 0
         total_lots = 0
         total_bids = 0
         total_contracts = 0
@@ -231,7 +288,7 @@ class ProzorroCollector:
         for page in paginator.iter_feed(
             start_offset=start_offset,
             max_pages=max_pages,
-            max_items=None if only_competitive_completed else max_tenders,
+            max_items=None if has_filters else max_tenders,
         ):
             remaining = None if max_tenders is None else max(0, max_tenders - (total_saved_new + total_updated))
             if remaining == 0:
@@ -243,6 +300,8 @@ class ProzorroCollector:
                     page,
                     only_competitive_completed=only_competitive_completed,
                     max_to_save=remaining,
+                    cpv_prefixes=norm_cpv,
+                    procuring_entity_edrpous=norm_edrpous,
                 )
                 page_session.commit()
             except Exception as exc:
@@ -256,6 +315,7 @@ class ProzorroCollector:
             total_saved_new += res["saved_new"]
             total_updated += res["updated_existing"]
             total_skipped += res.get("skipped_non_competitive", 0)
+            total_skipped_filter += res.get("skipped_by_filter", 0)
             total_lots += res["lots_saved"]
             total_bids += res["bids_saved"]
             total_contracts += res["contracts_saved"]
@@ -281,12 +341,65 @@ class ProzorroCollector:
             "total_tenders_saved_new": total_saved_new,
             "total_tenders_updated": total_updated,
             "total_tenders_skipped": total_skipped,
+            "total_tenders_skipped_by_filter": total_skipped_filter,
             "total_tenders_processed": total_saved_new + total_updated,
             "total_lots": total_lots,
             "total_bids": total_bids,
             "total_contracts": total_contracts,
             "duration_seconds": round(time.perf_counter() - start_time, 2),
             "graph_stats": graph_stats,
+        }
+
+    def collect_targeted_tenders(
+        self,
+        max_tenders: int = 300,
+        max_pages: int = 150,
+        page_size: int = 100,
+        cpv_prefixes: Optional[Sequence[str] | str] = None,
+        procuring_entity_edrpous: Optional[Sequence[str] | str] = None,
+        forward: bool = False,
+        offset: Optional[str] = None,
+        reset_checkpoint: bool = False,
+        only_competitive_completed: bool = True,
+        recompute_features: bool = True,
+        project_to_neo4j: bool = True,
+    ) -> Dict[str, Any]:
+        """Цільовий пакетний збір конкурентних торгів за CPV/ЄДРПОУ з оновленням ознак і графа."""
+        if reset_checkpoint and offset is None:
+            session: Session = self.session_factory()
+            try:
+                cp = self.checkpoint_manager.get_or_create_checkpoint(session, self.checkpoint_name)
+                cp.offset_token = None
+                cp.last_error = None
+                cp.status = "idle"
+                session.commit()
+            finally:
+                session.close()
+
+        collect_stats = self.collect_stream(
+            max_tenders=max_tenders,
+            max_pages=max_pages,
+            page_size=page_size,
+            forward=forward,
+            offset=offset,
+            project_to_neo4j=False if recompute_features else project_to_neo4j,
+            only_competitive_completed=only_competitive_completed,
+            cpv_prefixes=cpv_prefixes,
+            procuring_entity_edrpous=procuring_entity_edrpous,
+        )
+
+        feature_stats: Optional[Dict[str, Any]] = None
+        if recompute_features:
+            pipeline = FeaturePipeline(session_factory=self.session_factory)
+            feature_stats = pipeline.run(sync_to_neo4j=project_to_neo4j)
+
+        return {
+            "status": "completed",
+            "checkpoint_name": self.checkpoint_name,
+            "cpv_prefixes": list(self._normalize_cpv_prefixes(cpv_prefixes)),
+            "procuring_entity_edrpous": sorted(self._normalize_edrpou_filter(procuring_entity_edrpous)),
+            "collected": collect_stats,
+            "features": feature_stats,
         }
 
     def _record_failure(self, err_msg: str) -> None:

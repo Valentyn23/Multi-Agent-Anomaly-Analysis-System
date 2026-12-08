@@ -1,7 +1,8 @@
 """Поведінкові ознаки компаній на основі даних публічних закупівель PostgreSQL."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Dict, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import select
@@ -23,6 +24,7 @@ class ContestParticipationIndex:
     contest_participants: Dict[ContestKey, Set[int]]
     contest_bids: Dict[ContestKey, Dict[int, float]]
     contest_winners: Dict[ContestKey, Set[int]]
+    contest_bid_times: Dict[ContestKey, Dict[int, datetime]] = field(default_factory=dict)
 
 
 def load_contest_participation(
@@ -43,17 +45,22 @@ def load_contest_participation(
     contest_participants: Dict[ContestKey, Set[int]] = defaultdict(set)
     contest_bids: Dict[ContestKey, Dict[int, float]] = defaultdict(dict)
     contest_winners: Dict[ContestKey, Set[int]] = defaultdict(set)
+    contest_bid_times: Dict[ContestKey, Dict[int, datetime]] = defaultdict(dict)
 
     # Завантажуємо всі ставки (щоб знати реальну кількість конкурентів у конкурсах цільових компаній)
     bids = session.execute(
-        select(Bid.tender_id, Bid.lot_id, Bid.company_id, Bid.amount, Bid.is_winner)
+        select(Bid.tender_id, Bid.lot_id, Bid.company_id, Bid.amount, Bid.is_winner, Bid.submitted_at)
     ).all()
-    for tender_id, lot_id, comp_id, amount, is_winner in bids:
+    for tender_id, lot_id, comp_id, amount, is_winner, submitted_at in bids:
         ckey: ContestKey = (tender_id, lot_id)
         contest_participants[ckey].add(comp_id)
         price = float(amount)
         if comp_id not in contest_bids[ckey] or price < contest_bids[ckey][comp_id]:
             contest_bids[ckey][comp_id] = price
+        if submitted_at is not None:
+            prev_dt = contest_bid_times[ckey].get(comp_id)
+            if prev_dt is None or submitted_at < prev_dt:
+                contest_bid_times[ckey][comp_id] = submitted_at
         if is_winner:
             contest_winners[ckey].add(comp_id)
         if comp_id in company_contests:
@@ -82,6 +89,7 @@ def load_contest_participation(
         contest_participants=dict(contest_participants),
         contest_bids=dict(contest_bids),
         contest_winners=dict(contest_winners),
+        contest_bid_times=dict(contest_bid_times),
     )
 
 

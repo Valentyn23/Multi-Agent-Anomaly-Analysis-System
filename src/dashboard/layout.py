@@ -9,53 +9,85 @@ CYTOSCAPE_STYLESHEET = [
         "selector": "node",
         "style": {
             "label": "data(label)",
-            "font-size": "9px",
+            "font-size": "6.5px",
             "font-weight": 500,
             "text-valign": "bottom",
             "text-halign": "center",
-            "text-margin-y": 5,
+            "text-margin-y": 4,
             "text-background-color": "#ffffff",
-            "text-background-opacity": 0.88,
-            "text-background-padding": "2px",
+            "text-background-opacity": 0.85,
+            "text-background-padding": "1.5px",
             "text-background-shape": "roundrectangle",
             "text-wrap": "ellipsis",
-            "text-max-width": "88px",
+            "text-max-width": "64px",
             "color": "#1e293b",
             "background-color": "#2563eb",
             "width": "data(node_size)",
             "height": "data(node_size)",
-            "border-width": 2,
+            "border-width": 1.8,
             "border-color": "#ffffff",
         },
     },
-    {"selector": "node:selected", "style": {"border-color": "#0f172a", "border-width": 3}},
-    {"selector": ".risk-high", "style": {"background-color": "#dc2626", "line-color": "#dc2626"}},
-    {"selector": ".risk-medium", "style": {"background-color": "#d97706", "line-color": "#d97706"}},
-    {"selector": ".risk-low", "style": {"background-color": "#16a34a", "line-color": "#94a3b8"}},
-    {"selector": ".risk-insufficient_data", "style": {"background-color": "#94a3b8", "line-color": "#cbd5e1"}},
     {
         "selector": "edge",
         "style": {
             "width": "data(edge_width)",
             "curve-style": "bezier",
             "target-arrow-shape": "none",
-            "font-size": "8px",
+            "opacity": 0.85,
+            "font-size": "6px",
             "label": "data(short_label)",
             "text-rotation": "autorotate",
-            "text-margin-y": -9,
+            "text-margin-y": -7,
             "text-background-color": "#ffffff",
-            "text-background-opacity": 0.9,
-            "text-background-padding": "2px",
+            "text-background-opacity": 0.88,
+            "text-background-padding": "1.5px",
             "text-background-shape": "roundrectangle",
-            "color": "#334155",
+            "color": "#475569",
             "line-color": "#94a3b8",
         },
     },
+    {"selector": "node.risk-high", "style": {"background-color": "#dc2626"}},
+    {"selector": "node.risk-medium", "style": {"background-color": "#f59e0b"}},
+    {"selector": "node.risk-low", "style": {"background-color": "#16a34a"}},
+    {"selector": "node.risk-insufficient_data", "style": {"background-color": "#94a3b8"}},
+    {"selector": "edge.risk-high", "style": {"line-color": "#dc2626", "opacity": 0.95}},
+    {"selector": "edge.risk-medium", "style": {"line-color": "#f59e0b", "opacity": 0.9}},
+    {"selector": "edge.risk-low", "style": {"line-color": "#94a3b8"}},
+    {"selector": "edge.risk-insufficient_data", "style": {"line-color": "#cbd5e1"}},
     {
         "selector": ".edge-affiliation",
         "style": {
             "line-style": "dashed",
             "line-color": "#7c3aed",
+        },
+    },
+    {
+        "selector": ".edge-same-contact",
+        "style": {
+            "line-style": "dashed",
+            "line-color": "#dc2626",
+            "width": 2.8,
+        },
+    },
+    {
+        "selector": "node:selected",
+        "style": {
+            "border-color": "#0f172a",
+            "border-width": 3,
+            "font-size": "8.5px",
+            "font-weight": 700,
+            "text-max-width": "120px",
+            "z-index": 999,
+        },
+    },
+    {
+        "selector": "edge:selected",
+        "style": {
+            "opacity": 1.0,
+            "font-size": "8px",
+            "font-weight": 700,
+            "z-index": 999,
         },
     },
 ]
@@ -198,22 +230,6 @@ def _build_overview_and_runner_tab() -> dbc.Tab:
                                                             dbc.Input(id="run-seed", type="number", min=1, step=1, value=42),
                                                         ],
                                                         md=4,
-                                                        className="mb-3",
-                                                    ),
-                                                    dbc.Col(
-                                                        children=[
-                                                            dbc.Label("Чутливість для історії участей"),
-                                                            dcc.Dropdown(
-                                                                id="run-sensitivity-dropdown",
-                                                                options=[
-                                                                    {"label": "Малий датасет (від 2 торгів / 1 пари)", "value": "small_dataset"},
-                                                                    {"label": "Стандартний (суворо ≥3 торги)", "value": "standard"},
-                                                                ],
-                                                                value="small_dataset",
-                                                                clearable=False,
-                                                            ),
-                                                        ],
-                                                        md=6,
                                                         className="mb-3",
                                                     ),
                                                 ]
@@ -361,6 +377,18 @@ def _build_anomalies_explainability_tab() -> dbc.Tab:
                                 [
                                     dbc.Col(
                                         [
+                                            dbc.Label("Пошук компанії або ЄДРПОУ"),
+                                            dbc.Input(
+                                                id="filter-search-query",
+                                                type="text",
+                                                placeholder="Введіть назву компанії або ЄДРПОУ...",
+                                                value="",
+                                            ),
+                                        ],
+                                        md=4,
+                                    ),
+                                    dbc.Col(
+                                        [
                                             dbc.Label("Фільтр за рівнем ризику"),
                                             dcc.Dropdown(
                                                 id="filter-risk-level",
@@ -374,7 +402,7 @@ def _build_anomalies_explainability_tab() -> dbc.Tab:
                                                 multi=True,
                                             ),
                                         ],
-                                        md=5,
+                                        md=4,
                                     ),
                                     dbc.Col(
                                         [
@@ -390,11 +418,11 @@ def _build_anomalies_explainability_tab() -> dbc.Tab:
                                                 multi=True,
                                             ),
                                         ],
-                                        md=4,
+                                        md=2,
                                     ),
                                     dbc.Col(
                                         [
-                                            dbc.Label("Мінімальний бал ризику (0–1)"),
+                                            dbc.Label("Мін. бал (0–1)"),
                                             dbc.Input(
                                                 id="filter-min-score",
                                                 type="number",
@@ -404,7 +432,7 @@ def _build_anomalies_explainability_tab() -> dbc.Tab:
                                                 value=0.0,
                                             ),
                                         ],
-                                        md=3,
+                                        md=2,
                                     ),
                                 ]
                             )
@@ -464,22 +492,25 @@ def _build_anomalies_explainability_tab() -> dbc.Tab:
                                 ],
                                 className="section-card",
                             ),
-                            md=6,
+                            md=5,
                         ),
                         dbc.Col(
                             dbc.Card(
                                 [
-                                    dbc.CardHeader("Чому система виставила таку оцінку (Пояснюваність)"),
+                                    dbc.CardHeader("Пояснення, реальні закупівлі Prozorro та оцінки агентів"),
                                     dbc.CardBody(
                                         [
-                                            html.Div(id="entity-explanation-card"),
-                                            dcc.Graph(id="entity-scores-chart", config={"displayModeBar": False}),
+                                            dcc.Loading(html.Div(id="entity-explanation-card")),
+                                            html.Div(
+                                                className="mt-2",
+                                                children=dcc.Graph(id="entity-scores-chart", config={"displayModeBar": False}),
+                                            ),
                                         ]
                                     ),
                                 ],
                                 className="section-card",
                             ),
-                            md=6,
+                            md=7,
                         ),
                     ]
                 ),
@@ -718,14 +749,23 @@ def _build_graph_tab() -> dbc.Tab:
                                             id="participants-cytoscape",
                                             elements=[],
                                             layout={"name": "cose"},
-                                            style={"width": "100%", "height": "500px"},
+                                            style={
+                                                "width": "100%",
+                                                "height": "680px",
+                                                "backgroundColor": "#f8fafc",
+                                                "border": "1px solid #e2e8f0",
+                                                "borderRadius": "8px",
+                                            },
+                                            minZoom=0.25,
+                                            maxZoom=3.0,
                                             stylesheet=CYTOSCAPE_STYLESHEET,
-                                        )
+                                        ),
+                                        className="p-2",
                                     ),
                                 ],
                                 className="section-card",
                             ),
-                            md=8,
+                            md=9,
                         ),
                         dbc.Col(
                             dbc.Card(
@@ -738,12 +778,16 @@ def _build_graph_tab() -> dbc.Tab:
                                                 children="Натисніть мишкою на будь-яку компанію чи лінію зв'язку на графі зліва.",
                                             ),
                                             html.Hr(),
+                                            html.Div("Легенда карти", className="fw-semibold small mb-1"),
                                             html.Ul(
                                                 [
-                                                    html.Li("Червоний вузол — високий ризик"),
-                                                    html.Li("Помаранчевий — середній ризик"),
-                                                    html.Li("Зелений — типовий учасник"),
-                                                    html.Li("Фіолетовий пунктир — спільна адреса або керівник"),
+                                                    html.Li("Червоний вузол — високий ризик компанії"),
+                                                    html.Li("Помаранчевий вузол — середній ризик компанії"),
+                                                    html.Li("Зелений вузол — типовий учасник"),
+                                                    html.Li("Червона / помаранчева суцільна лінія — підозріла пара на торгах"),
+                                                    html.Li("Сіра суцільна лінія — звичайна спільна участь"),
+                                                    html.Li("Червоний пунктир — спільний телефон / email"),
+                                                    html.Li("Фіолетовий пунктир — спільна адреса або контактна особа"),
                                                 ],
                                                 className="small text-muted mb-0",
                                             ),
@@ -752,7 +796,7 @@ def _build_graph_tab() -> dbc.Tab:
                                 ],
                                 className="section-card",
                             ),
-                            md=4,
+                            md=3,
                         ),
                     ]
                 ),
@@ -857,8 +901,9 @@ def _build_comparison_tab() -> dbc.Tab:
                             )
                         ),
                     ],
-                    className="section-card",
+                    className="section-card mb-3",
                 ),
+                html.Div(id="comparison-mesa-rationale-box"),
             ],
         ),
     )

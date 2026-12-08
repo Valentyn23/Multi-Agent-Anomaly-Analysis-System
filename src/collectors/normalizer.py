@@ -105,3 +105,51 @@ class DataNormalizer:
             "street_address": street_address,
             "full_address": full_address,
         }
+
+    @staticmethod
+    def normalize_phone(phone: Any) -> Optional[str]:
+        """Нормалізує номер телефону до канонічного формату цифр (напр. 380XXXXXXXXX)."""
+        if phone is None:
+            return None
+        raw = str(phone).strip()
+        if not raw:
+            return None
+        # Якщо передано кілька телефонів через кому/крапку з комою, беремо перший непустий
+        first_part = re.split(r"[,;/]", raw)[0].strip()
+        digits = re.sub(r"\D+", "", first_part)
+        if not digits:
+            return None
+        if len(digits) == 10 and digits.startswith("0"):
+            digits = "38" + digits
+        elif len(digits) == 11 and digits.startswith("80"):
+            digits = "3" + digits
+        if len(digits) < 7 or len(digits) > 15:
+            return None
+        return digits[:32]
+
+    @staticmethod
+    def normalize_email(email: Any) -> Optional[str]:
+        """Нормалізує email (lowercase, без пробілів) або повертає None."""
+        if email is None:
+            return None
+        cleaned = re.sub(r"\s+", "", str(email).strip().lower())
+        if not cleaned or "@" not in cleaned:
+            return None
+        local, _, domain = cleaned.partition("@")
+        if not local or "." not in domain:
+            return None
+        return cleaned[:256]
+
+    @classmethod
+    def normalize_contact_point(cls, cp_raw: Optional[Dict[str, Any]]) -> Dict[str, Optional[str]]:
+        """Нормалізує `contactPoint` учасника Prozorro (`name`, `telephone`, `email`)."""
+        if not cp_raw or not isinstance(cp_raw, dict):
+            return {"name": None, "telephone": None, "email": None}
+        raw_name = cls.normalize_string(cp_raw.get("name"), max_length=256)
+        if raw_name and (len(raw_name) < 3 or raw_name.lower() in {"-", "--", "немає", "відсутній", "відсутня", "none", "n/a"}):
+            raw_name = None
+        return {
+            "name": raw_name,
+            "telephone": cls.normalize_phone(cp_raw.get("telephone")),
+            "email": cls.normalize_email(cp_raw.get("email")),
+        }

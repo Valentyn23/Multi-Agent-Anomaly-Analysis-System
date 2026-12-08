@@ -43,6 +43,18 @@ class Company(Base, TimestampMixin):
         index=True,
         comment="Посилання на юридичну адресу реєстрації",
     )
+    contact_phone: Mapped[Optional[str]] = mapped_column(
+        String(32),
+        nullable=True,
+        index=True,
+        comment="Нормалізований контактний телефон учасника (contactPoint.telephone)",
+    )
+    contact_email: Mapped[Optional[str]] = mapped_column(
+        String(256),
+        nullable=True,
+        index=True,
+        comment="Нормалізований контактний email учасника (contactPoint.email)",
+    )
     status: Mapped[str] = mapped_column(
         String(64),
         default="active",

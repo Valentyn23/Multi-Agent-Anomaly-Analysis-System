@@ -4,8 +4,11 @@ from collections import defaultdict
 from itertools import combinations
 from typing import Dict, Optional, Sequence, Set, Tuple
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from src.database.models.company import Company
+from src.database.models.company_officer import CompanyOfficer
 from src.features.behavioral_features import (
     ContestKey,
     ContestParticipationIndex,
@@ -33,6 +36,18 @@ def compute_competitive_features(
     idx = participation_index or load_contest_participation(session, company_ids=company_ids)
     allowed = set(idx.company_ids)
 
+    contacts_map: Dict[int, Tuple[Optional[str], Optional[str]]] = {
+        cid: (cphone, cemail)
+        for cid, cphone, cemail in session.execute(
+            select(Company.id, Company.contact_phone, Company.contact_email)
+        ).all()
+    }
+    officers_by_company: Dict[int, Set[int]] = defaultdict(set)
+    for cid, pid in session.execute(
+        select(CompanyOfficer.company_id, CompanyOfficer.person_id)
+    ).all():
+        officers_by_company[cid].add(pid)
+
     shared_contests_by_pair: Dict[PairKey, Set[ContestKey]] = defaultdict(set)
     for ckey, participants in idx.contest_participants.items():
         filtered = sorted(cid for cid in participants if cid in allowed)
@@ -51,6 +66,7 @@ def compute_competitive_features(
         price_diffs_pct = []
         wins_a = 0
         wins_b = 0
+        sync_bids = 0
 
         for ckey in shared_contests:
             shared_participants.append(len(idx.contest_participants.get(ckey, set())))
@@ -68,6 +84,22 @@ def compute_competitive_features(
                 diff_pct = (abs(pa - pb) / denom * 100.0) if denom > 0 else 0.0
                 price_diffs_pct.append(diff_pct)
 
+            bid_times = idx.contest_bid_times.get(ckey, {})
+            if comp_a in bid_times and comp_b in bid_times:
+                dt_diff = abs((bid_times[comp_a] - bid_times[comp_b]).total_seconds())
+                if dt_diff <= 900.0:
+                    sync_bids += 1
+
+        phone_a, email_a = contacts_map.get(comp_a, (None, None))
+        phone_b, email_b = contacts_map.get(comp_b, (None, None))
+        shared_contact_cnt = 0
+        if phone_a and phone_b and phone_a == phone_b:
+            shared_contact_cnt += 1
+        if email_a and email_b and email_a == email_b:
+            shared_contact_cnt += 1
+        common_officers = officers_by_company.get(comp_a, set()) & officers_by_company.get(comp_b, set())
+        shared_contact_cnt += len(common_officers)
+
         avg_diff_pct = sum(price_diffs_pct) / len(price_diffs_pct) if price_diffs_pct else 0.0
 
         results[(comp_a, comp_b)] = {
@@ -77,6 +109,8 @@ def compute_competitive_features(
             "avg_bid_price_diff_pct": round(avg_diff_pct, 6),
             "win_share_a_in_shared": round(wins_a / co_count, 6),
             "win_share_b_in_shared": round(wins_b / co_count, 6),
+            "shared_contact_count": shared_contact_cnt,
+            "sync_bid_count": sync_bids,
         }
 
     return results

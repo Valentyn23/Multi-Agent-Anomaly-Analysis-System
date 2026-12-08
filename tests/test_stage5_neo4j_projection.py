@@ -79,3 +79,32 @@ class TestNeo4jMultiLotProjection(unittest.TestCase):
             self.assertEqual(rec["bid_lot_cnt"], 4)
             self.assertEqual(rec["won_lot_cnt"], 2)
             self.assertEqual(rec["part_cnt"], 4)
+
+    def test_same_contact_projection_in_neo4j(self):
+        with open(FIXTURES_DIR / "tender_multi_lot.json", encoding="utf-8") as fh:
+            payload = json.load(fh)
+        for bid in payload["data"]["bids"]:
+            bid["tenderers"][0]["contactPoint"] = {
+                "telephone": "+38 (044) 777-88-99",
+                "email": "shared@collusion.test",
+            }
+        parsed = TenderParser.parse_tender_payload(payload)
+
+        with self.session_factory() as session:
+            EntityMapper.save_parsed_tender(session, parsed)
+            session.commit()
+
+        collector = ProzorroCollector(session_factory=self.session_factory)
+        stats = collector.sync_to_graph()
+        self.assertGreaterEqual(stats["same_contacts"], 2)
+
+        with get_neo4j_session() as ns:
+            cnt = ns.run(
+                """
+                MATCH (c1:Company)-[r:SAME_CONTACT]->(c2:Company)
+                WHERE c1.edrpou IN ['77220001', '77220002']
+                  AND c2.edrpou IN ['77220001', '77220002']
+                RETURN count(r) AS rels
+                """
+            ).single()["rels"]
+            self.assertEqual(cnt, 2)

@@ -21,7 +21,7 @@ class GraphAnomalyDetector:
         self.config = config or GraphDetectorConfig()
 
     def _evaluate_company(self, rec: CompanyFeatureRecord) -> AnomalyDetectionResult:
-        if rec.total_participations < self.config.min_company_participations_for_repeat:
+        if rec.shared_affiliations_count < 1 and rec.total_participations < self.config.min_company_participations_for_repeat:
             return AnomalyDetectionResult(
                 entity_type="company",
                 entity_id=rec.company_id,
@@ -45,9 +45,25 @@ class GraphAnomalyDetector:
         rule_descriptions: List[str] = []
         score = 0.0
 
+        # Пряма афілійованість компанії: спільний телефон, email або контактна особа/керівник з іншою компанією
+        if rec.shared_affiliations_count >= 1:
+            triggered_rules.append("SHARED_CONTACT_OR_PERSON_AFFILIATION")
+            rule_descriptions.append(
+                f"спільний телефон, email або контактна особа/керівник з іншими компаніями ({int(rec.shared_affiliations_count)})"
+            )
+            score += 0.60
+
+        # Великі активні постачальники на конкурентних ринках (>= 6 партнерів і >= 2.5 конкурента)
+        # не повинні отримувати штраф за повторюваність лише через масштаб участей.
+        is_broad_competitive_hub = (
+            rec.co_bidding_neighbors_count >= 6
+            and rec.avg_competitors >= 2.5
+            and rec.shared_affiliations_count < 1
+        )
+
         # Правило 6: висока повторюваність співпраці компанії з тими самими партнерами
-        # Висока центральність без високої повторюваності НЕ вважається аномалією
-        if rec.repeat_co_participation_rate >= self.config.min_repeat_rate:
+        # Висока центральність без високої повторюваності або у широкому конкурентному ринку НЕ вважається аномалією
+        if not is_broad_competitive_hub and rec.repeat_co_participation_rate >= self.config.min_repeat_rate:
             triggered_rules.append("HIGH_REPEAT_CO_PARTICIPATION")
             rule_descriptions.append(
                 f"висока повторюваність участі з тими самими учасниками ({rec.repeat_co_participation_rate:.2%})"
@@ -57,7 +73,7 @@ class GraphAnomalyDetector:
                 score += 0.15
 
         # Додаткова вага за щільні локальні зв'язки ЛИШЕ за умови вже наявної повторюваності
-        if triggered_rules and rec.co_bidding_neighbors_count <= 2 and rec.total_participations >= 3:
+        if "HIGH_REPEAT_CO_PARTICIPATION" in triggered_rules and rec.co_bidding_neighbors_count <= 2 and rec.total_participations >= 3:
             triggered_rules.append("CONCENTRATED_PARTNER_CIRCLE")
             rule_descriptions.append(
                 f"обмежене коло партнерів ({int(rec.co_bidding_neighbors_count)} сусід(а)) при {int(rec.total_participations)} участях"
@@ -94,6 +110,7 @@ class GraphAnomalyDetector:
                     "co_bidding_neighbors_count": rec.co_bidding_neighbors_count,
                     "degree_centrality": rec.degree_centrality,
                     "pagerank": rec.pagerank,
+                    "shared_affiliations_count": rec.shared_affiliations_count,
                 },
             },
         )
@@ -124,8 +141,18 @@ class GraphAnomalyDetector:
             comp_b.total_participations if comp_b else pair.co_participation_count,
         )
 
-        # Якщо пара зустрілась лише 1 раз і немає багаторазового перетину — недостатньо історії для патерну
-        if pair.co_participation_count < self.config.min_co_participations and max_hist < self.config.min_company_participations_for_pair:
+        # Прямий однотендерний сигнал координації: спільний контакт/особа АБО
+        # одночасний збіг синхронного подання ставок (<= 15 хв) та близьких цін (<= 3%)
+        has_single_tender_collusion_signal = (pair.shared_contact_count >= 1) or (
+            pair.sync_bid_count >= 1 and pair.avg_bid_price_diff_pct <= self.config.max_close_bid_diff_pct
+        )
+
+        # Якщо пара зустрілась лише 1 раз, немає прямих ознак координації і немає багаторазового перетину — недостатньо історії
+        if (
+            not has_single_tender_collusion_signal
+            and pair.co_participation_count < self.config.min_co_participations
+            and max_hist < self.config.min_company_participations_for_pair
+        ):
             return AnomalyDetectionResult(
                 entity_type="company_pair",
                 entity_id=pair.pair_id,
@@ -168,7 +195,7 @@ class GraphAnomalyDetector:
 
         # 3. Незвично мала різниця між ціновими пропозиціями
         if (
-            pair.co_participation_count >= self.config.min_co_participations
+            (pair.co_participation_count >= self.config.min_co_participations or pair.sync_bid_count >= 1)
             and pair.avg_bid_price_diff_pct <= self.config.max_close_bid_diff_pct
         ):
             triggered_rules.append("CLOSE_BID_PRICES")
@@ -200,6 +227,22 @@ class GraphAnomalyDetector:
                 f"наявність спільних сусідів у мережі учасників ({int(pair.common_neighbors_count)})"
             )
             score += 0.15
+
+        # 6. Прямий збіг контактних даних або спільної контактної особи/керівника у різних компаній-конкурентів
+        if pair.shared_contact_count >= 1:
+            triggered_rules.append("SHARED_CONTACT_POINT")
+            rule_descriptions.append(
+                f"спільні контактні дані або контактна особа/керівник (телефон/email/ПІБ, збігів: {int(pair.shared_contact_count)})"
+            )
+            score += 0.55
+
+        # 7. Часова синхронність подання ставок у межах <= 15 хв у спільному лоті/тендері
+        if pair.sync_bid_count >= 1:
+            triggered_rules.append("SYNCHRONIZED_BID_SUBMISSION")
+            rule_descriptions.append(
+                f"синхронне подання ставок у межах <= 15 хв ({int(pair.sync_bid_count)} разів)"
+            )
+            score += 0.30 if pair.sync_bid_count >= 2 else 0.20
 
         score = round(min(1.0, score), 6)
         is_anom = score >= self.config.anomaly_score_threshold
@@ -238,6 +281,8 @@ class GraphAnomalyDetector:
                     "win_share_a_in_shared": pair.win_share_a_in_shared,
                     "win_share_b_in_shared": pair.win_share_b_in_shared,
                     "common_neighbors_count": pair.common_neighbors_count,
+                    "shared_contact_count": pair.shared_contact_count,
+                    "sync_bid_count": pair.sync_bid_count,
                 },
             },
         )

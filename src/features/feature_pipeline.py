@@ -84,6 +84,8 @@ class FeaturePipeline:
         record.win_share_a_in_shared = float(comp_metrics["win_share_a_in_shared"])
         record.win_share_b_in_shared = float(comp_metrics["win_share_b_in_shared"])
         record.common_neighbors_count = int(common_neighbors)
+        record.shared_contact_count = int(comp_metrics.get("shared_contact_count", 0))
+        record.sync_bid_count = int(comp_metrics.get("sync_bid_count", 0))
         record.computed_at = computed_at
 
     def run(self, sync_to_neo4j: bool = True) -> Dict[str, Any]:

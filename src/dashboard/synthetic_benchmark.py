@@ -129,8 +129,24 @@ def _generate_split(
             pr=0.68,
             tag="Спірний профіль",
         )
-        companies.append(border)
+        # Неграфова поведінково-статистична аномалія: одиночний домінуючий постачальник
+        # у майже безконкурентних торгах без повторюваного картельного партнера.
+        solo_monopolist = _build_company(
+            cid=offset + 204,
+            participations=22.0,
+            wins=21.0,
+            win_rate=0.95,
+            avg_comp=0.15,
+            avg_part=1.15,
+            repeat_rate=0.12,
+            neighbors=2.0,
+            deg=0.05,
+            pr=0.22,
+            tag="Безконкурентний монополіст (неграфова аномалія)",
+        )
+        companies.extend([border, solo_monopolist])
         gt[("company", (border.company_id,))] = True
+        gt[("company", (solo_monopolist.company_id,))] = True
 
     pairs = [
         PairFeatureRecord(

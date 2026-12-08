@@ -8,7 +8,9 @@ Neo4j = аналітична графова проекція для аналіз
 Усі операції синхронізації використовують конструкцію MERGE для гарантування повної ідемпотентності.
 """
 
-from typing import Any, Dict
+from collections import defaultdict
+from itertools import combinations
+from typing import Any, Dict, List, Tuple
 from sqlalchemy.orm import Session
 from neo4j import Session as Neo4jSession
 
@@ -45,6 +47,7 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
         "lots": 0,
         "bids": 0,
         "contracts": 0,
+        "same_contacts": 0,
     }
 
     # 1. Проєктування адрес (:Address)
@@ -95,6 +98,8 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
 
     # 3. Проєктування компаній (:Company) та їхніх юридичних адрес
     companies = db_session.query(Company).all()
+    by_phone: Dict[str, List[Tuple[int, str]]] = defaultdict(list)
+    by_email: Dict[str, List[Tuple[int, str]]] = defaultdict(list)
     for cmp in companies:
         neo4j_session.run(
             """
@@ -102,14 +107,22 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
             SET c.id = $id,
                 c.name = $name,
                 c.short_name = $short_name,
-                c.status = $status
+                c.status = $status,
+                c.contact_phone = $contact_phone,
+                c.contact_email = $contact_email
             """,
             edrpou=cmp.edrpou,
             id=cmp.id,
             name=cmp.name,
             short_name=cmp.short_name,
             status=cmp.status,
+            contact_phone=cmp.contact_phone,
+            contact_email=cmp.contact_email,
         )
+        if cmp.contact_phone:
+            by_phone[cmp.contact_phone].append((cmp.id, cmp.edrpou))
+        if cmp.contact_email:
+            by_email[cmp.contact_email].append((cmp.id, cmp.edrpou))
         if cmp.legal_address_id:
             neo4j_session.run(
                 """
@@ -308,5 +321,25 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
                 date_signed=ct.date_signed.isoformat() if ct.date_signed else None,
             )
         stats["contracts"] += 1
+
+    # 9. Проєктування прямих контактних зв'язків (:Company)-[:SAME_CONTACT]->(:Company)
+    for contact_type, buckets in (("telephone", by_phone), ("email", by_email)):
+        for contact_val, group in buckets.items():
+            if len(group) < 2:
+                continue
+            ordered = sorted(group, key=lambda x: x[0])
+            for (_id_a, edrpou_a), (_id_b, edrpou_b) in combinations(ordered, 2):
+                neo4j_session.run(
+                    """
+                    MATCH (c1:Company {edrpou: $edrpou_a})
+                    MATCH (c2:Company {edrpou: $edrpou_b})
+                    MERGE (c1)-[r:SAME_CONTACT {contact_type: $contact_type, contact_value: $contact_value}]->(c2)
+                    """,
+                    edrpou_a=edrpou_a,
+                    edrpou_b=edrpou_b,
+                    contact_type=contact_type,
+                    contact_value=contact_val,
+                )
+                stats["same_contacts"] += 1
 
     return stats

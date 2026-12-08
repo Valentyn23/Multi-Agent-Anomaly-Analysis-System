@@ -9,8 +9,10 @@ from sqlalchemy.orm import Session
 from src.database.models.address import Address
 from src.database.models.bid import Bid
 from src.database.models.company import Company
+from src.database.models.company_officer import CompanyOfficer
 from src.database.models.contract import Contract
 from src.database.models.lot import Lot
+from src.database.models.person import Person
 from src.database.models.procuring_entity import ProcuringEntity
 from src.database.models.tender import Tender
 
@@ -82,6 +84,39 @@ class EntityMapper:
         return pe.id
 
     @classmethod
+    def upsert_contact_person(cls, session: Session, company_id: int, contact_name: Optional[str]) -> None:
+        """Ідемпотентно зберігає контактну особу з Prozorro (`contactPoint.name`) як `contact_person`."""
+        if not contact_name or not isinstance(contact_name, str):
+            return
+        clean_name = contact_name.strip()[:256]
+        if len(clean_name) < 3:
+            return
+        person = session.execute(
+            select(Person).where(Person.full_name == clean_name)
+        ).scalars().first()
+        if person is None:
+            person = Person(full_name=clean_name)
+            session.add(person)
+            session.flush()
+        existing_link = session.execute(
+            select(CompanyOfficer).where(
+                CompanyOfficer.company_id == company_id,
+                CompanyOfficer.person_id == person.id,
+                CompanyOfficer.role == "contact_person",
+            )
+        ).scalars().first()
+        if existing_link is None:
+            session.add(
+                CompanyOfficer(
+                    company_id=company_id,
+                    person_id=person.id,
+                    role="contact_person",
+                    is_active=True,
+                )
+            )
+            session.flush()
+
+    @classmethod
     def upsert_company(cls, session: Session, company_dict: Dict[str, Any]) -> int:
         edrpou = company_dict["edrpou"]
         address_id = cls.get_or_create_address(session, company_dict.get("address"))
@@ -90,12 +125,20 @@ class EntityMapper:
         ).scalars().first()
 
         name = company_dict.get("name") or "Учасник торгів"
+        contact_name = company_dict.get("contact_name")
+        contact_phone = company_dict.get("contact_phone")
+        contact_email = company_dict.get("contact_email")
         if company:
             if len(name) > len(company.name):
                 company.name = name
             if address_id and not company.legal_address_id:
                 company.legal_address_id = address_id
+            if contact_phone and not company.contact_phone:
+                company.contact_phone = contact_phone
+            if contact_email and not company.contact_email:
+                company.contact_email = contact_email
             session.flush()
+            cls.upsert_contact_person(session, company.id, contact_name)
             return company.id
 
         company = Company(
@@ -103,9 +146,12 @@ class EntityMapper:
             name=name,
             status="active",
             legal_address_id=address_id,
+            contact_phone=contact_phone,
+            contact_email=contact_email,
         )
         session.add(company)
         session.flush()
+        cls.upsert_contact_person(session, company.id, contact_name)
         return company.id
 
     @classmethod

@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import datetime, timezone
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import desc, func, select
@@ -20,6 +21,12 @@ from src.anomaly_detection.data_loader import (
 )
 from src.anomaly_detection.schemas import AnomalyDetectionResult
 from src.collectors.collector import ProzorroCollector
+from src.dashboard.explanation_builder import (
+    build_human_explanation,
+    build_mesa_justification,
+    fetch_company_procurement_context,
+    fetch_pair_procurement_context,
+)
 from src.dashboard.synthetic_benchmark import SyntheticBenchmarkDataset, build_synthetic_benchmark
 from src.database.health import check_data_services_health
 from src.database.models import (
@@ -27,11 +34,13 @@ from src.database.models import (
     AgentReputationHistory,
     AnalysisRun,
     AnomalyDetection,
+    Bid,
     Company,
     CompanyFeatures,
     CompanyOfficer,
     CompanyPairFeatures,
     ConsensusEvent,
+    Contract,
     Lot,
     Person,
     Tender,
@@ -92,10 +101,46 @@ class DashboardDataService:
         self.health_checker = health_checker
         self.agent_config = agent_config or MultiAgentConfig()
         self.detection_config = detection_config or AnomalyDetectionConfig()
-        self.reputation_registry = reputation_registry or AgentReputationRegistry(
-            config=self.agent_config.reputation,
-            initial_weights=self.agent_config.fusion.weights,
-        )
+        if reputation_registry is not None:
+            self.reputation_registry = reputation_registry
+        else:
+            self.reputation_registry = AgentReputationRegistry(
+                config=self.agent_config.reputation,
+                initial_weights=self.agent_config.fusion.weights,
+            )
+            self._restore_reputation_from_db()
+
+    def _restore_reputation_from_db(self) -> None:
+        """Відновлює останній стан довіри агентів із `agent_reputation_history` (`expert_dashboard`)."""
+        session = None
+        try:
+            session = self.session_factory()
+            rows = session.execute(
+                select(AgentReputationHistory)
+                .where(AgentReputationHistory.feedback_source == "expert_dashboard")
+                .order_by(AgentReputationHistory.id)
+            ).scalars().all()
+            if not rows:
+                return
+            for h in rows:
+                if h.agent_name in self.reputation_registry.trust_scores:
+                    self.reputation_registry.trust_scores[h.agent_name] = float(h.new_trust_score)
+                    if h.anomaly_type:
+                        self.reputation_registry.type_trust_scores[(h.agent_name, str(h.anomaly_type))] = float(
+                            h.new_trust_score
+                        )
+            self.reputation_registry.weights = self.reputation_registry._normalize_weights(
+                self.reputation_registry.trust_scores
+            )
+        except Exception:
+            # У unit-тестах із моками або без активної БД безпечно залишаємо початкові 0.50
+            pass
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
     def get_system_overview(self) -> Dict[str, Any]:
         """Повертає стан здоров'я БД, лічильники датасету та історію останніх `AnalysisRun`."""
@@ -203,6 +248,15 @@ class DashboardDataService:
         pipeline = FeaturePipeline(session_factory=self.session_factory)
         return pipeline.run(sync_to_neo4j=sync_to_neo4j)
 
+    @staticmethod
+    def _compact_company_name(name: str, max_len: int = 34) -> str:
+        cleaned = name or ""
+        cleaned = re.sub(r"товариство\s+з\s+обмеженою\s+відповідальністю", "ТОВ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"приватне\s+підприємство", "ПП", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"фізична\s+особа\s*[-–—]?\s*підприємець", "ФОП", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+", " ", cleaned.strip())
+        return cleaned if len(cleaned) <= max_len else cleaned[: max_len - 1] + "…"
+
     def _build_company_labels(
         self,
         companies: List[CompanyFeatureRecord],
@@ -210,12 +264,68 @@ class DashboardDataService:
     ) -> Dict[str, str]:
         labels: Dict[str, str] = {}
         name_by_id = {c.company_id: f"{c.name} (ЄДРПОУ {c.edrpou})" for c in companies}
+        short_by_id = {c.company_id: self._compact_company_name(c.name) for c in companies}
         for c in companies:
             labels[f"company:{c.company_id}"] = name_by_id[c.company_id]
         for p in pairs:
             a_id, b_id = sorted((int(p.company_a_id), int(p.company_b_id)))
-            labels[f"company_pair:{a_id}:{b_id}"] = f"Пара {p.edrpou_a} ↔ {p.edrpou_b}"
+            short_a = short_by_id.get(a_id, p.edrpou_a)
+            short_b = short_by_id.get(b_id, p.edrpou_b)
+            labels[f"company_pair:{a_id}:{b_id}"] = f"Пара: {short_a} ({p.edrpou_a}) ↔ {short_b} ({p.edrpou_b})"
         return labels
+
+    @staticmethod
+    def _fetch_latest_tender_dates(session) -> Dict[int, Tuple[str, int]]:
+        """Повертає для кожного company_id пару `(latest_tender_iso, max_tender_id)`."""
+        latest: Dict[int, Tuple[str, int]] = {}
+        try:
+            bid_rows = session.execute(
+                select(Bid.company_id, func.max(Tender.date_created), func.max(Tender.id))
+                .join(Tender, Bid.tender_id == Tender.id)
+                .group_by(Bid.company_id)
+            ).all()
+            for cid, max_dt, max_tid in bid_rows:
+                if cid is not None:
+                    iso = max_dt.isoformat() if max_dt is not None else ""
+                    latest[int(cid)] = (iso, int(max_tid or 0))
+
+            ctr_rows = session.execute(
+                select(Contract.supplier_company_id, func.max(Tender.date_created), func.max(Tender.id))
+                .join(Tender, Contract.tender_id == Tender.id)
+                .where(Contract.supplier_company_id.is_not(None))
+                .group_by(Contract.supplier_company_id)
+            ).all()
+            for cid, max_dt, max_tid in ctr_rows:
+                if cid is not None:
+                    iso = max_dt.isoformat() if max_dt is not None else ""
+                    cand = (iso, int(max_tid or 0))
+                    prev = latest.get(int(cid))
+                    if prev is None or cand > prev:
+                        latest[int(cid)] = cand
+        except Exception:
+            pass
+        return latest
+
+    @staticmethod
+    def _sort_entity_rows_newest_first(
+        entity_rows: List[Dict[str, Any]],
+        latest_by_company: Dict[int, Tuple[str, int]],
+    ) -> None:
+        """Сортує список сутностей Вкладки 2 від найновіших торгів до старіших."""
+        def _sort_key(row: Dict[str, Any]) -> Tuple[str, int, int]:
+            if row.get("entity_type") == "company" and row.get("entity_id") is not None:
+                dt_iso, tid = latest_by_company.get(int(row["entity_id"]), ("", 0))
+                row["latest_tender_date"] = dt_iso[:10] if dt_iso else ""
+                return (dt_iso, tid, int(row["entity_id"]))
+            ca = row.get("company_a_id")
+            cb = row.get("company_b_id")
+            cand_a = latest_by_company.get(int(ca), ("", 0)) if ca is not None else ("", 0)
+            cand_b = latest_by_company.get(int(cb), ("", 0)) if cb is not None else ("", 0)
+            dt_iso, tid = max(cand_a, cand_b)
+            row["latest_tender_date"] = dt_iso[:10] if dt_iso else ""
+            return (dt_iso, tid, max(int(ca or 0), int(cb or 0)))
+
+        entity_rows.sort(key=_sort_key, reverse=True)
 
     def _run_result_to_payload(
         self,
@@ -378,12 +488,20 @@ class DashboardDataService:
             AnomalyAnalysisModel(context=ctx).step()
             consensus_events = [ev.model_dump() for ev in ctx.consensus_events]
 
-        return self._run_result_to_payload(
+        payload = self._run_result_to_payload(
             res=res,
             source=source,
             labels=labels,
             consensus_events=consensus_events,
         )
+        if source == "database":
+            s_dates = self.session_factory()
+            try:
+                latest_map = self._fetch_latest_tender_dates(s_dates)
+                self._sort_entity_rows_newest_first(payload["entity_rows"], latest_map)
+            finally:
+                s_dates.close()
+        return payload
 
     def _fetch_consensus_events_from_db(self, analysis_run_id: Optional[int] = None) -> List[Dict[str, Any]]:
         session = self.session_factory()
@@ -431,13 +549,12 @@ class DashboardDataService:
                 .order_by(AnomalyDetection.id)
             ).scalars().all()
 
-            companies_map = {
-                c.id: f"{c.name} (ЄДРПОУ {c.edrpou})"
-                for c in session.execute(select(Company)).scalars().all()
-            }
-            edrpou_by_id = {
-                c.id: c.edrpou for c in session.execute(select(Company)).scalars().all()
-            }
+            company_rows = session.execute(
+                select(Company.id, Company.name, Company.edrpou)
+            ).all()
+            companies_map = {cid: f"{name} (ЄДРПОУ {edrpou})" for cid, name, edrpou in company_rows}
+            short_name_by_id = {cid: self._compact_company_name(name) for cid, name, _edrpou in company_rows}
+            edrpou_by_id = {cid: edrpou for cid, _name, edrpou in company_rows}
 
             grouped_all: Dict[str, List[AnomalyDetection]] = defaultdict(list)
             for d in detections:
@@ -478,7 +595,9 @@ class DashboardDataService:
                 else:
                     a_e = edrpou_by_id.get(primary.company_a_id, str(primary.company_a_id))
                     b_e = edrpou_by_id.get(primary.company_b_id, str(primary.company_b_id))
-                    label = f"Пара {a_e} ↔ {b_e}"
+                    a_n = short_name_by_id.get(primary.company_a_id, a_e)
+                    b_n = short_name_by_id.get(primary.company_b_id, b_e)
+                    label = f"Пара: {a_n} ({a_e}) ↔ {b_n} ({b_e})"
 
                 risk_lvl = details.get("risk_level")
                 if not risk_lvl:
@@ -507,6 +626,9 @@ class DashboardDataService:
                         "consensus_event": consensus_by_key.get(ekey),
                     }
                 )
+
+            latest_map = self._fetch_latest_tender_dates(session)
+            self._sort_entity_rows_newest_first(entity_rows, latest_map)
 
             return {
                 "source": "database",
@@ -717,11 +839,23 @@ class DashboardDataService:
         edges: List[Dict[str, Any]] = []
         backend_used = "neo4j"
 
-        def _short_label(name: str, max_len: int = 20) -> str:
-            cleaned = (name or "").replace("ТОВАРИСТВО З ОБМЕЖЕНОЮ ВІДПОВІДАЛЬНІСТЮ", "ТОВ").replace("ПРИВАТНЕ ПІДПРИЄМСТВО", "ПП").replace('"', "").strip()
+        def _short_label(name: str, max_len: int = 16) -> str:
+            cleaned = name or ""
+            cleaned = re.sub(r"товариство\s+з\s+обмеженою\s+відповідальністю", "ТОВ", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"приватне\s+підприємство", "ПП", cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r"фізична\s+особа\s*[-–—]?\s*підприємець", "ФОП", cleaned, flags=re.IGNORECASE)
+            cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
+            cleaned = re.sub(r"\s+", " ", cleaned)
             return cleaned if len(cleaned) <= max_len else cleaned[: max_len - 1] + "…"
 
-        def _ensure_company_node(cid: int, label: str, edrpou: str = "", wins: int = 0) -> str:
+        def _ensure_company_node(
+            cid: int,
+            label: str,
+            edrpou: str = "",
+            wins: int = 0,
+            contact_phone: Optional[str] = None,
+            contact_email: Optional[str] = None,
+        ) -> str:
             node_id = f"company:{cid}"
             if node_id not in nodes_map:
                 risk = risk_lookup.get(node_id, "low")
@@ -731,11 +865,13 @@ class DashboardDataService:
                         "label": _short_label(label),
                         "full_label": f"{label} (перемог: {wins})" if wins else label,
                         "edrpou": edrpou,
+                        "contact_phone": contact_phone or "",
+                        "contact_email": contact_email or "",
                         "node_type": "company",
                         "risk_level": risk,
                         "score": score_lookup.get(node_id, 0.0),
                         "wins": wins,
-                        "node_size": min(38, 22 + wins * 3),
+                        "node_size": min(22, 13 + wins * 2),
                     },
                     "classes": f"company risk-{risk}",
                 }
@@ -775,24 +911,6 @@ class DashboardDataService:
             # Спроба запиту напряму до Neo4j без null-попереджень 01G11
             try:
                 with self.neo4j_session_ctx() as neo_s:
-                    comp_recs = neo_s.run(
-                        """
-                        MATCH (c:Company)
-                        RETURN c.id AS cid, c.name AS name, c.edrpou AS edrpou,
-                               COUNT { (c)-[:PARTICIPATED_IN {is_winner: true}]->(:Tender) } AS wins
-                        LIMIT 80
-                        """
-                    ).data()
-                    for rec in comp_recs:
-                        if rec.get("cid") is not None:
-                            wins = int(rec.get("wins") or 0)
-                            _ensure_company_node(
-                                int(rec["cid"]),
-                                str(rec.get("name") or rec.get("edrpou") or f"Компанія #{rec['cid']}"),
-                                str(rec.get("edrpou") or ""),
-                                wins=wins,
-                            )
-
                     co_recs = neo_s.run(
                         """
                         MATCH (c1:Company)-[p1:PARTICIPATED_IN]->(t:Tender)<-[p2:PARTICIPATED_IN]-(c2:Company)
@@ -800,11 +918,12 @@ class DashboardDataService:
                         RETURN c1.id AS a_id, c2.id AS b_id, count(DISTINCT t) AS shared_tenders,
                                sum(CASE WHEN p1.is_winner THEN 1 ELSE 0 END) AS a_wins
                         ORDER BY shared_tenders DESC
-                        LIMIT 60
                         """
                     ).data()
+                    linked_cids: set[int] = set()
                     for rec in co_recs:
                         a_id, b_id = int(rec["a_id"]), int(rec["b_id"])
+                        linked_cids.update((a_id, b_id))
                         shared = int(rec["shared_tenders"])
                         pair_key = format_entity_key("company_pair", None, a_id, b_id)
                         p_risk = risk_lookup.get(pair_key, "low")
@@ -828,15 +947,16 @@ class DashboardDataService:
                         MATCH (c1:Company)-[:LOCATED_AT]->(a:Address)<-[:LOCATED_AT]-(c2:Company)
                         WHERE c1.id < c2.id
                         RETURN c1.id AS a_id, c2.id AS b_id, a.full_address AS addr
-                        LIMIT 30
                         """
                     ).data()
                     for rec in shared_addr:
+                        a_id, b_id = int(rec["a_id"]), int(rec["b_id"])
+                        linked_cids.update((a_id, b_id))
                         edges.append(
                             {
                                 "data": {
-                                    "source": f"company:{int(rec['a_id'])}",
-                                    "target": f"company:{int(rec['b_id'])}",
+                                    "source": f"company:{a_id}",
+                                    "target": f"company:{b_id}",
                                     "label": f"Спільна адреса: {rec.get('addr', '')}",
                                     "short_label": "Адреса",
                                     "edge_type": "SHARED_ADDRESS",
@@ -852,15 +972,16 @@ class DashboardDataService:
                         MATCH (c1:Company)<-[:DIRECTS]-(p:Person)-[:DIRECTS]->(c2:Company)
                         WHERE c1.id < c2.id
                         RETURN c1.id AS a_id, c2.id AS b_id, p.full_name AS person_name
-                        LIMIT 30
                         """
                     ).data()
                     for rec in shared_off:
+                        a_id, b_id = int(rec["a_id"]), int(rec["b_id"])
+                        linked_cids.update((a_id, b_id))
                         edges.append(
                             {
                                 "data": {
-                                    "source": f"company:{int(rec['a_id'])}",
-                                    "target": f"company:{int(rec['b_id'])}",
+                                    "source": f"company:{a_id}",
+                                    "target": f"company:{b_id}",
                                     "label": f"Спільний керівник: {rec.get('person_name', '')}",
                                     "short_label": "Керівник",
                                     "edge_type": "SHARED_OFFICER",
@@ -870,6 +991,67 @@ class DashboardDataService:
                                 "classes": "edge-affiliation",
                             }
                         )
+
+                    same_contacts = neo_s.run(
+                        """
+                        MATCH (c1:Company)-[sc:SAME_CONTACT]->(c2:Company)
+                        WHERE c1.id < c2.id
+                        RETURN c1.id AS a_id, c2.id AS b_id, sc.contact_type AS ctype, sc.contact_value AS cval
+                        """
+                    ).data()
+                    for rec in same_contacts:
+                        a_id, b_id = int(rec["a_id"]), int(rec["b_id"])
+                        linked_cids.update((a_id, b_id))
+                        ctype = str(rec.get("ctype") or "contact")
+                        cval = str(rec.get("cval") or "")
+                        ctype_ua = "телефон" if ctype == "telephone" else ("email" if ctype == "email" else "контакт")
+                        edges.append(
+                            {
+                                "data": {
+                                    "source": f"company:{a_id}",
+                                    "target": f"company:{b_id}",
+                                    "label": f"Спільний {ctype_ua}: {cval}",
+                                    "short_label": "Телефон" if ctype == "telephone" else "Email",
+                                    "edge_type": "SAME_CONTACT",
+                                    "edge_width": 2.8,
+                                    "risk_level": "high",
+                                },
+                                "classes": "edge-same-contact risk-high",
+                            }
+                        )
+
+                    if linked_cids and not show_isolated:
+                        comp_recs = neo_s.run(
+                            """
+                            MATCH (c:Company)
+                            WHERE c.id IN $cids
+                            RETURN c.id AS cid, c.name AS name, c.edrpou AS edrpou,
+                                   c.contact_phone AS contact_phone, c.contact_email AS contact_email,
+                                   COUNT { (c)-[:PARTICIPATED_IN {is_winner: true}]->(:Tender) } AS wins
+                            """,
+                            cids=sorted(linked_cids),
+                        ).data()
+                    else:
+                        comp_recs = neo_s.run(
+                            """
+                            MATCH (c:Company)
+                            RETURN c.id AS cid, c.name AS name, c.edrpou AS edrpou,
+                                   c.contact_phone AS contact_phone, c.contact_email AS contact_email,
+                                   COUNT { (c)-[:PARTICIPATED_IN {is_winner: true}]->(:Tender) } AS wins
+                            ORDER BY wins DESC
+                            """
+                        ).data()
+                    for rec in comp_recs:
+                        if rec.get("cid") is not None:
+                            wins = int(rec.get("wins") or 0)
+                            _ensure_company_node(
+                                int(rec["cid"]),
+                                str(rec.get("name") or rec.get("edrpou") or f"Компанія #{rec['cid']}"),
+                                str(rec.get("edrpou") or ""),
+                                wins=wins,
+                                contact_phone=rec.get("contact_phone"),
+                                contact_email=rec.get("contact_email"),
+                            )
             except Exception as exc:
                 logger.warning("Neo4j граф недоступний (%s), fallback на PostgreSQL", exc)
                 backend_used = "postgresql_fallback"
@@ -880,10 +1062,14 @@ class DashboardDataService:
                 backend_used = "postgresql_fallback"
                 session = self.session_factory()
                 try:
-                    for c in session.execute(select(Company).limit(80)).scalars().all():
-                        _ensure_company_node(c.id, c.name, c.edrpou)
-                    for pf in session.execute(select(CompanyPairFeatures).limit(60)).scalars().all():
+                    top_pairs = session.execute(
+                        select(CompanyPairFeatures)
+                        .order_by(desc(CompanyPairFeatures.co_participation_count))
+                    ).scalars().all()
+                    pair_company_ids: set[int] = set()
+                    for pf in top_pairs:
                         a_id, b_id = sorted((pf.company_a_id, pf.company_b_id))
+                        pair_company_ids.update((a_id, b_id))
                         pair_key = format_entity_key("company_pair", None, a_id, b_id)
                         p_risk = risk_lookup.get(pair_key, "low")
                         cnt = int(pf.co_participation_count)
@@ -901,6 +1087,61 @@ class DashboardDataService:
                                 "classes": f"edge-co risk-{p_risk}",
                             }
                         )
+                    if pair_company_ids and not show_isolated:
+                        for c in session.execute(
+                            select(Company).where(Company.id.in_(sorted(pair_company_ids)))
+                        ).scalars().all():
+                            _ensure_company_node(
+                                c.id, c.name, c.edrpou,
+                                contact_phone=c.contact_phone, contact_email=c.contact_email,
+                            )
+                    else:
+                        for c in session.execute(select(Company)).scalars().all():
+                            _ensure_company_node(
+                                c.id, c.name, c.edrpou,
+                                contact_phone=c.contact_phone, contact_email=c.contact_email,
+                            )
+
+                    # Додаємо ребра SAME_CONTACT у PostgreSQL fallback
+                    contact_rows = session.execute(
+                        select(Company.id, Company.name, Company.edrpou, Company.contact_phone, Company.contact_email)
+                        .where((Company.contact_phone.is_not(None)) | (Company.contact_email.is_not(None)))
+                    ).all()
+                    by_phone: Dict[str, List[tuple]] = defaultdict(list)
+                    by_email: Dict[str, List[tuple]] = defaultdict(list)
+                    for cid, cname, cedrpou, cphone, cemail in contact_rows:
+                        if cphone:
+                            by_phone[cphone].append((cid, cname, cedrpou))
+                        if cemail:
+                            by_email[cemail].append((cid, cname, cedrpou))
+                    for ctype, ctype_ua, short_lbl, buckets in (
+                        ("telephone", "телефон", "Телефон", by_phone),
+                        ("email", "email", "Email", by_email),
+                    ):
+                        for cval, grp in buckets.items():
+                            if len(grp) < 2:
+                                continue
+                            grp_sorted = sorted(grp, key=lambda x: x[0])
+                            for i in range(len(grp_sorted)):
+                                for j in range(i + 1, len(grp_sorted)):
+                                    cid_a, name_a, edr_a = grp_sorted[i]
+                                    cid_b, name_b, edr_b = grp_sorted[j]
+                                    _ensure_company_node(cid_a, name_a, edr_a)
+                                    _ensure_company_node(cid_b, name_b, edr_b)
+                                    edges.append(
+                                        {
+                                            "data": {
+                                                "source": f"company:{cid_a}",
+                                                "target": f"company:{cid_b}",
+                                                "label": f"Спільний {ctype_ua}: {cval}",
+                                                "short_label": short_lbl,
+                                                "edge_type": "SAME_CONTACT",
+                                                "edge_width": 2.8,
+                                                "risk_level": "high",
+                                            },
+                                            "classes": "edge-same-contact risk-high",
+                                        }
+                                    )
                 finally:
                     session.close()
 
@@ -916,8 +1157,8 @@ class DashboardDataService:
 
         for nid, node in nodes_map.items():
             deg = degree_cnt.get(nid, 0)
-            base_sz = int(node["data"].get("node_size", 22))
-            node["data"]["node_size"] = min(40, max(base_sz, 20 + deg * 4))
+            base_sz = int(node["data"].get("node_size", 14))
+            node["data"]["node_size"] = min(26, max(base_sz, 13 + deg * 2))
 
         # Фільтрація до околиці обраної сутності
         if focus_entity_key:
@@ -1002,6 +1243,79 @@ class DashboardDataService:
             )
         return " ".join(parts)
 
+    def get_entity_explainability_bundle(
+        self,
+        entity_row: Dict[str, Any],
+        is_synthetic: bool = False,
+    ) -> Dict[str, Any]:
+        """Повертає предметний контекст закупівель Prozorro та зрозуміле текстове обґрунтування."""
+        entity_type = str(entity_row.get("entity_type", "company"))
+        if is_synthetic:
+            procurement_ctx: Dict[str, Any] = {
+                "is_synthetic": True,
+                "entity_type": entity_type,
+                "found": True,
+                "synthetic_notice": (
+                    "Це синтетичний профіль із демонстраційного стенда [SYNTHETIC BENCHMARK] — "
+                    "реальні закупівлі Prozorro в базі даних для нього відсутні."
+                ),
+                "tenders": [],
+                "shared_tenders": [],
+                "partners": [],
+                "affiliations": {},
+                "features": {},
+                "pair_features": {},
+            }
+        else:
+            session = self.session_factory()
+            try:
+                if entity_type == "company" and entity_row.get("entity_id") is not None:
+                    procurement_ctx = fetch_company_procurement_context(session, int(entity_row["entity_id"]))
+                elif (
+                    entity_type == "company_pair"
+                    and entity_row.get("company_a_id") is not None
+                    and entity_row.get("company_b_id") is not None
+                ):
+                    procurement_ctx = fetch_pair_procurement_context(
+                        session,
+                        int(entity_row["company_a_id"]),
+                        int(entity_row["company_b_id"]),
+                    )
+                else:
+                    procurement_ctx = {
+                        "is_synthetic": False,
+                        "entity_type": entity_type,
+                        "found": False,
+                        "tenders": [],
+                        "shared_tenders": [],
+                        "partners": [],
+                        "affiliations": {},
+                        "features": {},
+                        "pair_features": {},
+                    }
+            except Exception as exc:
+                logger.warning("Не вдалося завантажити контекст закупівель для %s: %s", entity_row.get("entity_key"), exc)
+                procurement_ctx = {
+                    "is_synthetic": False,
+                    "entity_type": entity_type,
+                    "found": False,
+                    "error": str(exc),
+                    "tenders": [],
+                    "shared_tenders": [],
+                    "partners": [],
+                    "affiliations": {},
+                    "features": {},
+                    "pair_features": {},
+                }
+            finally:
+                session.close()
+
+        human_explanation = build_human_explanation(entity_row, procurement_ctx)
+        return {
+            "procurement_context": procurement_ctx,
+            "human_explanation": human_explanation,
+        }
+
     def run_comparison(self, source: str = "database", synthetic_seed: int = 42) -> Dict[str, Any]:
         """Запускає `ExperimentComparator` на реальній БД (без розмітки) або ізольованій синтетиці."""
         comparator = ExperimentComparator(
@@ -1037,7 +1351,7 @@ class DashboardDataService:
             note = "Реальний датасет PostgreSQL без зовнішньої розмітки ground_truth."
 
         report_dict = report.model_dump(mode="json")
-        return {
+        result_payload = {
             "source": source,
             "is_synthetic": source == "synthetic",
             "note": note,
@@ -1045,3 +1359,5 @@ class DashboardDataService:
             "report": report_dict,
             "runs_statuses": {r.sub_mode: r.status for r in runs},
         }
+        result_payload["mesa_justification"] = build_mesa_justification(result_payload)
+        return result_payload
