@@ -2,8 +2,8 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, List, Optional
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, Numeric, String, Text
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database.models.base import Base, TimestampMixin
@@ -11,6 +11,7 @@ from src.database.models.base import Base, TimestampMixin
 if TYPE_CHECKING:
     from src.database.models.bid import Bid
     from src.database.models.contract import Contract
+    from src.database.models.lot import Lot
     from src.database.models.procuring_entity import ProcuringEntity
 
 
@@ -30,6 +31,13 @@ class Tender(Base, TimestampMixin):
         nullable=False,
         index=True,
         comment="Офіційний публічний ідентифікатор Prozorro (наприклад, UA-2024-02-15-001234-a)",
+    )
+    prozorro_uuid: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        unique=True,
+        nullable=True,
+        index=True,
+        comment="Внутрішній 32-символьний UUID закупівлі у API OpenProcurement (data.id)",
     )
     title: Mapped[str] = mapped_column(
         String(512),
@@ -108,11 +116,21 @@ class Tender(Base, TimestampMixin):
         index=True,
         comment="Посилання на замовника торгів",
     )
+    raw_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="Повний сирий JSON payload закупівлі з Prozorro API для аудиту та повторної обробки",
+    )
 
     # Зв'язки
     procuring_entity: Mapped["ProcuringEntity"] = relationship(
         "ProcuringEntity",
         back_populates="tenders",
+    )
+    lots: Mapped[List["Lot"]] = relationship(
+        "Lot",
+        back_populates="tender",
+        cascade="all, delete-orphan",
     )
     bids: Mapped[List["Bid"]] = relationship(
         "Bid",

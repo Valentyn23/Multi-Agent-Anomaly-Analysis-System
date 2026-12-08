@@ -40,6 +40,12 @@ NEO4J_CONSTRAINTS = [
         "CREATE CONSTRAINT address_id_unique IF NOT EXISTS "
         "FOR (a:Address) REQUIRE a.address_id IS UNIQUE;"
     ),
+    # Унікальність ідентифікатора лота
+    (
+        "lot_prozorro_id_unique",
+        "CREATE CONSTRAINT lot_prozorro_id_unique IF NOT EXISTS "
+        "FOR (l:Lot) REQUIRE l.prozorro_id IS UNIQUE;"
+    ),
 ]
 
 # Neo4j 5.x B-tree Indexes definition
@@ -63,6 +69,10 @@ NEO4J_INDEXES = [
     (
         "address_locality_idx",
         "CREATE INDEX address_locality_idx IF NOT EXISTS FOR (a:Address) ON (a.locality);"
+    ),
+    (
+        "lot_status_idx",
+        "CREATE INDEX lot_status_idx IF NOT EXISTS FOR (l:Lot) ON (l.status);"
     ),
 ]
 

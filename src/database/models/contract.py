@@ -10,6 +10,7 @@ from src.database.models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from src.database.models.company import Company
+    from src.database.models.lot import Lot
     from src.database.models.procuring_entity import ProcuringEntity
     from src.database.models.tender import Tender
 
@@ -42,6 +43,13 @@ class Contract(Base, TimestampMixin):
         nullable=False,
         index=True,
         comment="Посилання на закупівлю",
+    )
+    lot_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("lots.id", name="fk_contracts_lot_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Посилання на відповідний лот (NULL для безлотових закупівель)",
     )
     supplier_company_id: Mapped[int] = mapped_column(
         Integer,
@@ -94,6 +102,7 @@ class Contract(Base, TimestampMixin):
 
     # Зв'язки
     tender: Mapped["Tender"] = relationship("Tender", back_populates="contracts")
+    lot: Mapped[Optional["Lot"]] = relationship("Lot", back_populates="contracts")
     supplier: Mapped["Company"] = relationship("Company", back_populates="contracts")
     procuring_entity: Mapped["ProcuringEntity"] = relationship("ProcuringEntity", back_populates="contracts")
 

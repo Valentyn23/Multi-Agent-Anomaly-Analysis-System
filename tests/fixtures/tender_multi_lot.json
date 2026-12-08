@@ -1,0 +1,248 @@
+{
+  "data": {
+    "id": "a1b2c3d4e5f64789a0b1c2d3e4f50002",
+    "tenderID": "UA-2026-11-18-900002-b",
+    "title": "Комп'ютерне та мережеве обладнання (багатолотова закупівля)",
+    "description": "Поставка ноутбуків та комутаторів по 2 лотах",
+    "status": "active.awarded",
+    "procurementMethod": "open",
+    "procurementMethodType": "aboveThreshold",
+    "dateCreated": "2026-11-02T09:30:00.000000+02:00",
+    "dateModified": "2026-11-18T10:05:00.654321+02:00",
+    "value": {
+      "amount": 900000.0,
+      "currency": "UAH",
+      "valueAddedTaxIncluded": true
+    },
+    "tenderPeriod": {
+      "startDate": "2026-11-02T10:00:00+02:00",
+      "endDate": "2026-11-12T18:00:00+02:00"
+    },
+    "items": [
+      {
+        "id": "item_l1",
+        "relatedLot": "5e59c05607ec4ae296cce9b477c2e601",
+        "description": "Ноутбуки 15.6",
+        "classification": {
+          "scheme": "ДК021",
+          "id": "30213100-6",
+          "description": "Портативні комп'ютери"
+        }
+      },
+      {
+        "id": "item_l2",
+        "relatedLot": "5e59c05607ec4ae296cce9b477c2e602",
+        "description": "Комутатори керовані L2",
+        "classification": {
+          "scheme": "ДК021",
+          "id": "32420000-3",
+          "description": "Мережеве обладнання"
+        }
+      }
+    ],
+    "lots": [
+      {
+        "id": "5e59c05607ec4ae296cce9b477c2e601",
+        "title": "Лот 1: Ноутбуки для відділів",
+        "description": "20 ноутбуків",
+        "status": "active",
+        "value": {
+          "amount": 600000.0,
+          "currency": "UAH",
+          "valueAddedTaxIncluded": true
+        }
+      },
+      {
+        "id": "5e59c05607ec4ae296cce9b477c2e602",
+        "title": "Лот 2: Мережеві комутатори",
+        "description": "10 комутаторів",
+        "status": "active",
+        "value": {
+          "amount": 300000.0,
+          "currency": "UAH",
+          "valueAddedTaxIncluded": true
+        }
+      }
+    ],
+    "procuringEntity": {
+      "name": "КП Цифрове місто",
+      "identifier": {
+        "scheme": "UA-EDR",
+        "id": "77002233",
+        "legalName": "Комунальне підприємство Цифрове місто"
+      },
+      "kind": "special",
+      "address": {
+        "postalCode": "04050",
+        "countryName": "Україна",
+        "region": "м. Київ",
+        "locality": "",
+        "streetAddress": "вул. Січових Стрільців, 50"
+      }
+    },
+    "bids": [
+      {
+        "id": "6addb20a9e1c44bd8cfbdd3bb28bb801",
+        "status": "active",
+        "date": "2026-11-10T10:00:00+02:00",
+        "tenderers": [
+          {
+            "name": "ТОВ Сістемс Груп",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "77220001",
+              "legalName": "ТОВ Сістемс Груп"
+            },
+            "address": {
+              "postalCode": "01010",
+              "countryName": "Україна",
+              "region": "м. Київ",
+              "locality": "Київ",
+              "streetAddress": "вул. Московська, 8"
+            }
+          }
+        ],
+        "lotValues": [
+          {
+            "relatedLot": "5e59c05607ec4ae296cce9b477c2e601",
+            "status": "active",
+            "date": "2026-11-10T10:00:00+02:00",
+            "value": {
+              "amount": 580000.0,
+              "currency": "UAH"
+            }
+          },
+          {
+            "relatedLot": "5e59c05607ec4ae296cce9b477c2e602",
+            "status": "active",
+            "date": "2026-11-10T10:03:00+02:00",
+            "value": {
+              "amount": 295000.0,
+              "currency": "UAH"
+            }
+          }
+        ]
+      },
+      {
+        "id": "6addb20a9e1c44bd8cfbdd3bb28bb802",
+        "status": "active",
+        "date": "2026-11-10T11:00:00+02:00",
+        "tenderers": [
+          {
+            "name": "ТОВ Нетворк Солюшнс",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "77220002",
+              "legalName": "ТОВ Нетворк Солюшнс"
+            },
+            "address": {
+              "postalCode": "79000",
+              "countryName": "Україна",
+              "region": "Львівська область",
+              "locality": "Львів",
+              "streetAddress": "вул. Стрийська, 45"
+            }
+          }
+        ],
+        "lotValues": [
+          {
+            "relatedLot": "5e59c05607ec4ae296cce9b477c2e601",
+            "status": "active",
+            "date": "2026-11-10T11:00:00+02:00",
+            "value": {
+              "amount": 595000.0,
+              "currency": "UAH"
+            }
+          },
+          {
+            "relatedLot": "5e59c05607ec4ae296cce9b477c2e602",
+            "status": "active",
+            "date": "2026-11-10T11:04:00+02:00",
+            "value": {
+              "amount": 285000.0,
+              "currency": "UAH"
+            }
+          }
+        ]
+      }
+    ],
+    "awards": [
+      {
+        "id": "f344fac9acfd4c96bd38edf7144bc601",
+        "bid_id": "6addb20a9e1c44bd8cfbdd3bb28bb801",
+        "lotID": "5e59c05607ec4ae296cce9b477c2e601",
+        "status": "active",
+        "date": "2026-11-14T12:00:00+02:00",
+        "value": {
+          "amount": 580000.0,
+          "currency": "UAH"
+        },
+        "suppliers": [
+          {
+            "name": "ТОВ Сістемс Груп",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "77220001",
+              "legalName": "ТОВ Сістемс Груп"
+            }
+          }
+        ]
+      },
+      {
+        "id": "f344fac9acfd4c96bd38edf7144bc602",
+        "bid_id": "6addb20a9e1c44bd8cfbdd3bb28bb802",
+        "lotID": "5e59c05607ec4ae296cce9b477c2e602",
+        "status": "active",
+        "date": "2026-11-14T12:15:00+02:00",
+        "value": {
+          "amount": 285000.0,
+          "currency": "UAH"
+        },
+        "suppliers": [
+          {
+            "name": "ТОВ Нетворк Солюшнс",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "77220002",
+              "legalName": "ТОВ Нетворк Солюшнс"
+            }
+          }
+        ]
+      }
+    ],
+    "contracts": [
+      {
+        "id": "b10b2f88559548a7aef97d8cacb24601",
+        "contractID": "UA-2026-11-18-900002-b-a1",
+        "awardID": "f344fac9acfd4c96bd38edf7144bc601",
+        "status": "active",
+        "contractNumber": "IT-2026/1",
+        "dateSigned": "2026-11-18T09:00:00+02:00",
+        "value": {
+          "amount": 580000.0,
+          "currency": "UAH"
+        },
+        "suppliers": [
+          {
+            "name": "ТОВ Сістемс Груп",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "77220001",
+              "legalName": "ТОВ Сістемс Груп"
+            }
+          }
+        ]
+      },
+      {
+        "id": "b10b2f88559548a7aef97d8cacb24602",
+        "contractID": "UA-2026-11-18-900002-b-a2",
+        "awardID": "f344fac9acfd4c96bd38edf7144bc602",
+        "status": "pending",
+        "value": {
+          "amount": 285000.0,
+          "currency": "UAH"
+        }
+      }
+    ]
+  }
+}

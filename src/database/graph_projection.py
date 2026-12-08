@@ -18,6 +18,7 @@ from src.database.models import (
     Company,
     CompanyOfficer,
     Contract,
+    Lot,
     Person,
     ProcuringEntity,
     Tender,
@@ -41,6 +42,7 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
         "persons": 0,
         "company_officers": 0,
         "tenders": 0,
+        "lots": 0,
         "bids": 0,
         "contracts": 0,
     }
@@ -188,9 +190,35 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
         )
         stats["tenders"] += 1
 
-    # 7. Проєктування участі в торгах (:Company)-[:PARTICIPATED_IN]->(:Tender)
+    # 6.1. Проєктування лотів (:Lot)-[:PART_OF]->(:Tender)
+    lots = db_session.query(Lot).all()
+    for lot in lots:
+        neo4j_session.run(
+            """
+            MERGE (l:Lot {prozorro_id: $prozorro_id})
+            SET l.id = $id,
+                l.title = $title,
+                l.status = $status,
+                l.expected_value = $expected_value,
+                l.currency = $currency
+            WITH l
+            MATCH (t:Tender {prozorro_id: $tender_prozorro_id})
+            MERGE (l)-[:PART_OF]->(t)
+            """,
+            prozorro_id=lot.prozorro_id,
+            id=lot.id,
+            title=lot.title,
+            status=lot.status,
+            expected_value=float(lot.expected_value) if lot.expected_value is not None else None,
+            currency=lot.currency,
+            tender_prozorro_id=lot.tender.prozorro_id,
+        )
+        stats["lots"] += 1
+
+    # 7. Проєктування участі в торгах (:Company)-[:PARTICIPATED_IN]->(:Tender) та [:BID_ON_LOT]->(:Lot)
     bids = db_session.query(Bid).all()
     for b in bids:
+        lot_p_id = b.lot.prozorro_id if b.lot else None
         neo4j_session.run(
             """
             MATCH (c:Company {edrpou: $edrpou})
@@ -200,7 +228,8 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
                 part.currency = $currency,
                 part.status = $status,
                 part.is_winner = $is_winner,
-                part.submitted_at = $submitted_at
+                part.submitted_at = $submitted_at,
+                part.lot_prozorro_id = $lot_prozorro_id
             """,
             edrpou=b.company.edrpou,
             prozorro_id=b.tender.prozorro_id,
@@ -210,12 +239,35 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
             status=b.status,
             is_winner=b.is_winner,
             submitted_at=b.submitted_at.isoformat(),
+            lot_prozorro_id=lot_p_id,
         )
+        if lot_p_id:
+            neo4j_session.run(
+                """
+                MATCH (c:Company {edrpou: $edrpou})
+                MATCH (l:Lot {prozorro_id: $lot_prozorro_id})
+                MERGE (c)-[bl:BID_ON_LOT {bid_prozorro_id: $bid_prozorro_id}]->(l)
+                SET bl.amount = $amount,
+                    bl.currency = $currency,
+                    bl.status = $status,
+                    bl.is_winner = $is_winner,
+                    bl.submitted_at = $submitted_at
+                """,
+                edrpou=b.company.edrpou,
+                lot_prozorro_id=lot_p_id,
+                bid_prozorro_id=b.prozorro_id,
+                amount=float(b.amount),
+                currency=b.currency,
+                status=b.status,
+                is_winner=b.is_winner,
+                submitted_at=b.submitted_at.isoformat(),
+            )
         stats["bids"] += 1
 
-    # 8. Проєктування перемог (:Company)-[:WON]->(:Tender)
+    # 8. Проєктування перемог (:Company)-[:WON]->(:Tender) та [:WON_LOT]->(:Lot)
     contracts = db_session.query(Contract).all()
     for ct in contracts:
+        ct_lot_id = ct.lot.prozorro_id if ct.lot else None
         neo4j_session.run(
             """
             MATCH (c:Company {edrpou: $edrpou})
@@ -224,7 +276,8 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
             SET won.amount = $amount,
                 won.currency = $currency,
                 won.status = $status,
-                won.date_signed = $date_signed
+                won.date_signed = $date_signed,
+                won.lot_prozorro_id = $lot_prozorro_id
             """,
             edrpou=ct.supplier.edrpou,
             prozorro_id=ct.tender.prozorro_id,
@@ -233,7 +286,27 @@ def project_postgres_to_neo4j(db_session: Session, neo4j_session: Neo4jSession) 
             currency=ct.currency,
             status=ct.status,
             date_signed=ct.date_signed.isoformat() if ct.date_signed else None,
+            lot_prozorro_id=ct_lot_id,
         )
+        if ct_lot_id:
+            neo4j_session.run(
+                """
+                MATCH (c:Company {edrpou: $edrpou})
+                MATCH (l:Lot {prozorro_id: $lot_prozorro_id})
+                MERGE (c)-[wl:WON_LOT {contract_prozorro_id: $contract_prozorro_id}]->(l)
+                SET wl.amount = $amount,
+                    wl.currency = $currency,
+                    wl.status = $status,
+                    wl.date_signed = $date_signed
+                """,
+                edrpou=ct.supplier.edrpou,
+                lot_prozorro_id=ct_lot_id,
+                contract_prozorro_id=ct.prozorro_id,
+                amount=float(ct.amount),
+                currency=ct.currency,
+                status=ct.status,
+                date_signed=ct.date_signed.isoformat() if ct.date_signed else None,
+            )
         stats["contracts"] += 1
 
     return stats

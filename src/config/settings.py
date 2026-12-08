@@ -118,6 +118,26 @@ class Settings(BaseSettings):
     )
 
     # --------------------------------------------------------------------------
+    # Конфігурація Prozorro API Collector
+    # --------------------------------------------------------------------------
+    PROZORRO_API_BASE_URL: str = Field(
+        default="https://public.api.openprocurement.org/api/2.5",
+        description="Базовий URL публічного API Prozorro / OpenProcurement v2.5",
+    )
+    COLLECTOR_RATE_LIMIT: float = Field(
+        default=3.0,
+        description="Максимальна частота HTTP-запитів до Prozorro API (запитів на секунду)",
+    )
+    COLLECTOR_TIMEOUT: float = Field(
+        default=15.0,
+        description="Таймаут очікування HTTP-відповіді від Prozorro API в секундах",
+    )
+    COLLECTOR_MAX_RETRIES: int = Field(
+        default=4,
+        description="Максимальна кількість повторних спроб при тимчасових помилках API",
+    )
+
+    # --------------------------------------------------------------------------
     # Обчислювані рядки підключення (без відкриття мережевих сокетів)
     # --------------------------------------------------------------------------
     @computed_field

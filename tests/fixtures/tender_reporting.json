@@ -1,0 +1,96 @@
+{
+  "data": {
+    "id": "2e0d2c6fc83c4acfbecedfe63dc00ec8",
+    "tenderID": "UA-2026-12-08-900003-a",
+    "title": "Послуги поточного обслуговування мереж (звіт про договір)",
+    "status": "complete",
+    "procurementMethod": "limited",
+    "procurementMethodType": "reporting",
+    "dateCreated": "2026-12-08T14:00:00+02:00",
+    "dateModified": "2026-12-08T15:46:44.676339+02:00",
+    "value": {
+      "amount": 45000.0,
+      "currency": "UAH",
+      "valueAddedTaxIncluded": false
+    },
+    "items": [
+      {
+        "id": "item_rep_1",
+        "description": "Технічне обслуговування",
+        "classification": {
+          "scheme": "ДК021",
+          "id": "50324100-3",
+          "description": "Послуги з технічного обслуговування комп'ютерних систем"
+        }
+      }
+    ],
+    "procuringEntity": {
+      "name": "Ліцей №1",
+      "identifier": {
+        "scheme": "UA-EDR",
+        "id": "77003344",
+        "legalName": "Ліцей №1 м. Полтави"
+      },
+      "kind": "general",
+      "address": {
+        "postalCode": "36000",
+        "countryName": "Україна",
+        "region": "Полтавська область",
+        "locality": "Полтава",
+        "streetAddress": "вул. Соборності, 15"
+      }
+    },
+    "awards": [
+      {
+        "id": "aw_rep_001",
+        "status": "active",
+        "date": "2026-12-08T14:30:00+02:00",
+        "value": {
+          "amount": 45000.0,
+          "currency": "UAH"
+        },
+        "suppliers": [
+          {
+            "name": "ФОП Мельник Петро Іванович",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "2988776655",
+              "legalName": "ФОП Мельник Петро Іванович"
+            },
+            "address": {
+              "postalCode": "36002",
+              "countryName": "Україна",
+              "region": "Полтавська область",
+              "locality": "Полтава",
+              "streetAddress": "вул. Європейська, 3"
+            }
+          }
+        ]
+      }
+    ],
+    "contracts": [
+      {
+        "id": "ct_rep_001",
+        "contractID": "UA-2026-12-08-900003-a-c1",
+        "awardID": "aw_rep_001",
+        "contractNumber": "45-Р",
+        "status": "active",
+        "dateSigned": "2026-12-08T15:00:00+02:00",
+        "value": {
+          "amount": 45000.0,
+          "currency": "UAH"
+        },
+        "suppliers": [
+          {
+            "name": "ФОП Мельник Петро Іванович",
+            "identifier": {
+              "scheme": "UA-EDR",
+              "id": "2988776655",
+              "legalName": "ФОП Мельник Петро Іванович"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
