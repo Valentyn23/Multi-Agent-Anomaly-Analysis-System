@@ -1,6 +1,7 @@
 """Живі інтеграційні тести контрольного збору реальних даних Prozorro API v2.5."""
 
 import unittest
+import pytest
 
 from sqlalchemy import func, select
 
@@ -13,6 +14,7 @@ from src.database.neo4j import get_neo4j_session
 from src.database.postgres import get_session_factory
 
 
+@pytest.mark.live
 class TestLiveProzorroCollector(unittest.TestCase):
     """Контрольований збір невеликої вибірки реальних закупівель Prozorro API."""
 

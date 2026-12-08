@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
-from sqlalchemy import ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database.models.base import Base, TimestampMixin
@@ -24,7 +24,6 @@ class Lot(Base, TimestampMixin):
     __tablename__ = "lots"
     __table_args__ = (
         UniqueConstraint("tender_id", "prozorro_id", name="uq_tender_lot_prozorro_id"),
-        Index("ix_lots_tender_prozorro", "tender_id", "prozorro_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
@@ -38,7 +37,6 @@ class Lot(Base, TimestampMixin):
         Integer,
         ForeignKey("tenders.id", name="fk_lots_tender_id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
         comment="Посилання на батьківську закупівлю",
     )
     title: Mapped[str] = mapped_column(

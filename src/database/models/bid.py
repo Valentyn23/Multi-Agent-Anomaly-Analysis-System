@@ -40,7 +40,6 @@ class Bid(Base, TimestampMixin):
         Integer,
         ForeignKey("tenders.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
         comment="Посилання на закупівлю",
     )
     lot_id: Mapped[Optional[int]] = mapped_column(
