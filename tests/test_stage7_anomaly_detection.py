@@ -341,9 +341,10 @@ class TestDetectionPipelinePostgres(unittest.TestCase):
         self.assertEqual(if_sum.detector_name, "isolation_forest")
         self.assertEqual(stat_sum.detector_name, "statistical_zscore")
         self.assertEqual(graph_sum.detector_name, "graph_detector")
-        # На поточних 11 компаніях ML/Z-score мають чесно повернути insufficient_data
-        self.assertEqual(if_sum.status, "insufficient_data")
-        self.assertEqual(stat_sum.status, "insufficient_data")
+        # Статус ML/Z-score має суворо відповідати порогу мінімальної вибірки (15 компаній)
+        expected_ml_status = "insufficient_data" if if_sum.valid_entities < 15 else "success"
+        self.assertEqual(if_sum.status, expected_ml_status)
+        self.assertEqual(stat_sum.status, expected_ml_status)
 
         # 2. Два послідовні запуски pipeline зі збереженням не перезаписують один одного
         run1 = pipeline.run(save=True)

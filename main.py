@@ -4,6 +4,7 @@
 всіх базових сервісів збереження даних (PostgreSQL, Neo4j, Redis).
 """
 
+import argparse
 import sys
 
 from src.config import settings
@@ -11,7 +12,19 @@ from src.database import check_data_services_health, close_all_database_connecti
 
 
 def main() -> int:
-    """Виконує запуск діагностики та відображає стан готовності сервісів збереження даних."""
+    """Виконує запуск діагностики або локального дашборду Plotly Dash (`--dashboard`)."""
+    parser = argparse.ArgumentParser(description=settings.APP_NAME)
+    parser.add_argument("--dashboard", action="store_true", help="Запустити локальний графічний інтерфейс Plotly Dash")
+    parser.add_argument("--host", default="127.0.0.1", help="Хост дашборду (за замовчуванням 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8050, help="Порт дашборду (за замовчуванням 8050)")
+    args, _ = parser.parse_known_args()
+
+    if args.dashboard:
+        from src.dashboard.app import run_dashboard
+
+        run_dashboard(host=args.host, port=args.port, debug=False)
+        return 0
+
     print("=" * 70)
     print(f" {settings.APP_NAME}")
     print("=" * 70)

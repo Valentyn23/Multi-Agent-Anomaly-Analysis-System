@@ -38,25 +38,14 @@ class StatisticalAnomalyDetector:
 
     def __init__(self, config: Optional[StatisticalDetectorConfig] = None) -> None:
         self.config = config or StatisticalDetectorConfig()
+        self._fitted_company_stats: Optional[Dict[str, Tuple[float, float]]] = None
+        self._fitted_company_meta: Tuple[List[str], List[str], int] = ([], [], 0)
 
-    def _analyze_population(
+    def _compute_stats(
         self,
         records: list,
         feature_names: Tuple[str, ...],
-        entity_type: str,
-    ) -> DetectorRunSummary:
-        if not records:
-            return DetectorRunSummary(
-                detector_name=self.DETECTOR_NAME,
-                status="insufficient_data",
-                total_entities=0,
-                valid_entities=0,
-                anomalies_count=0,
-                message=f"Відсутні записи ({entity_type}) для Z-score аналізу.",
-                results=[],
-            )
-
-        # Обчислюємо mean та std окремо для кожної ознаки лише по скінченних значеннях
+    ) -> Tuple[Dict[str, Tuple[float, float]], List[str], List[str]]:
         feature_stats: Dict[str, Tuple[float, float]] = {}
         skipped_zero_std: List[str] = []
         skipped_low_n: List[str] = []
@@ -76,10 +65,55 @@ class StatisticalAnomalyDetector:
             mean_val = float(np.mean(finite_vals))
             feature_stats[fname] = (mean_val, std_val)
 
+        return feature_stats, skipped_zero_std, skipped_low_n
+
+    def fit_companies(self, train_records: List[CompanyFeatureRecord]) -> "StatisticalAnomalyDetector":
+        """Фіксує базові mean/std параметри Z-score виключно на train-вибірці компаній."""
+        stats, zero_std, low_n = self._compute_stats(train_records, self.COMPANY_FEATURES)
+        self._fitted_company_stats = stats
+        self._fitted_company_meta = (zero_std, low_n, len(train_records))
+        return self
+
+    def predict_companies(self, records: List[CompanyFeatureRecord]) -> DetectorRunSummary:
+        """Обчислює Z-score відносно зафіксованих на train параметрів (без витоку test)."""
+        return self._analyze_population(
+            records,
+            self.COMPANY_FEATURES,
+            entity_type="company",
+            prefitted=(self._fitted_company_stats, *self._fitted_company_meta)
+            if self._fitted_company_stats is not None
+            else None,
+        )
+
+    def _analyze_population(
+        self,
+        records: list,
+        feature_names: Tuple[str, ...],
+        entity_type: str,
+        prefitted: Optional[Tuple[Dict[str, Tuple[float, float]], List[str], List[str], int]] = None,
+    ) -> DetectorRunSummary:
+        if not records:
+            return DetectorRunSummary(
+                detector_name=self.DETECTOR_NAME,
+                status="insufficient_data",
+                total_entities=0,
+                valid_entities=0,
+                anomalies_count=0,
+                message=f"Відсутні записи ({entity_type}) для Z-score аналізу.",
+                results=[],
+            )
+
+        if prefitted is not None:
+            feature_stats, skipped_zero_std, skipped_low_n, train_n = prefitted
+            ref_n = train_n
+        else:
+            feature_stats, skipped_zero_std, skipped_low_n = self._compute_stats(records, feature_names)
+            ref_n = len(records)
+
         if not feature_stats:
             msg = (
                 f"Недостатньо валідних спостережень або ненульових дисперсій для Z-score ({entity_type}): "
-                f"мінімум спостережень={self.config.min_samples}, у вибірці={len(records)}."
+                f"мінімум спостережень={self.config.min_samples}, у вибірці={ref_n}."
             )
             results = [
                 self._build_insufficient_result(rec, entity_type, msg, skipped_zero_std, skipped_low_n)

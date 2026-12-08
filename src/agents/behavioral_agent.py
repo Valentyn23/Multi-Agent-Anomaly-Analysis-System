@@ -164,6 +164,8 @@ class BehavioralAgent(BaseAnalysisAgent):
         round_number: int,
     ) -> List[AnomalyDetectionResult]:
         """Повторна перевірка спірних компаній із підвищеною чутливістю порогів."""
+        if self.status != "completed":
+            return []
         cons = self.context.config.consensus
         base_cfg = self.context.config.behavioral
         sensitive_cfg = base_cfg.model_copy(

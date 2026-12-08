@@ -3,10 +3,14 @@
 import http.client
 import json
 import logging
+import os
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
+
+import certifi
 
 from src.collectors.exceptions import (
     DataValidationError,
@@ -39,6 +43,9 @@ class ProzorroClient:
         self.timeout = timeout if timeout is not None else settings.COLLECTOR_TIMEOUT
         self.rate_limiter = rate_limiter or RateLimiter(requests_per_second=settings.COLLECTOR_RATE_LIMIT)
         self.retry_policy = retry_policy or RetryPolicy(max_retries=settings.COLLECTOR_MAX_RETRIES)
+        env_ca = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+        ca_file = env_ca if (env_ca and os.path.exists(env_ca)) else certifi.where()
+        self._ssl_context = ssl.create_default_context(cafile=ca_file)
 
     def _execute_http_request(self, url: str) -> Dict[str, Any]:
         """Виконує один HTTP GET запит до API, валідує статус-код та JSON."""
@@ -53,7 +60,7 @@ class ProzorroClient:
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl_context) as response:
                 status_code = response.status
                 raw_text = response.read().decode("utf-8")
 

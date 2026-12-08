@@ -71,6 +71,8 @@ class ProzorroCollector:
         self,
         session: Session,
         feed_page: Dict[str, Any],
+        only_competitive_completed: bool = False,
+        max_to_save: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Обробляє одну сторінку стрічки в межах активної транзакції PostgreSQL."""
         items = feed_page.get("data") or []
@@ -79,6 +81,7 @@ class ProzorroCollector:
 
         saved_new = 0
         updated_existing = 0
+        skipped_non_competitive = 0
         lots_saved = 0
         bids_saved = 0
         contracts_saved = 0
@@ -86,12 +89,23 @@ class ProzorroCollector:
         last_date_modified = None
 
         for item in items:
+            if max_to_save is not None and (saved_new + updated_existing) >= max_to_save:
+                break
             tender_uuid = item.get("id")
             if not tender_uuid:
                 continue
+            if only_competitive_completed:
+                item_status = str(item.get("status") or "").lower()
+                item_method = str(item.get("procurementMethod") or "").lower()
+                if item_status != "complete" or item_method not in ("open", "selective"):
+                    skipped_non_competitive += 1
+                    continue
             try:
                 payload = self.client.get_tender_details(tender_uuid)
                 parsed = TenderParser.parse_tender_payload(payload)
+                if only_competitive_completed and not parsed.bids:
+                    skipped_non_competitive += 1
+                    continue
                 stats = EntityMapper.save_parsed_tender(session, parsed)
 
                 if stats["is_update"]:
@@ -129,6 +143,7 @@ class ProzorroCollector:
             "next_offset": next_offset,
             "saved_new": saved_new,
             "updated_existing": updated_existing,
+            "skipped_non_competitive": skipped_non_competitive,
             "total_processed": processed,
             "lots_saved": lots_saved,
             "bids_saved": bids_saved,
@@ -182,6 +197,7 @@ class ProzorroCollector:
         forward: bool = True,
         offset: Optional[str] = None,
         project_to_neo4j: bool = False,
+        only_competitive_completed: bool = False,
     ) -> Dict[str, Any]:
         """Інкрементально завантажує потік закупівель через PaginationManager із посторінковим commit."""
         start_time = time.perf_counter()
@@ -201,11 +217,13 @@ class ProzorroCollector:
             client=self.client,
             batch_size=page_size,
             descending=not forward,
+            opt_fields=["status", "procurementMethod"] if only_competitive_completed else None,
         )
 
         pages_processed = 0
         total_saved_new = 0
         total_updated = 0
+        total_skipped = 0
         total_lots = 0
         total_bids = 0
         total_contracts = 0
@@ -213,11 +231,19 @@ class ProzorroCollector:
         for page in paginator.iter_feed(
             start_offset=start_offset,
             max_pages=max_pages,
-            max_items=max_tenders,
+            max_items=None if only_competitive_completed else max_tenders,
         ):
+            remaining = None if max_tenders is None else max(0, max_tenders - (total_saved_new + total_updated))
+            if remaining == 0:
+                break
             page_session: Session = self.session_factory()
             try:
-                res = self._process_feed_page(page_session, page)
+                res = self._process_feed_page(
+                    page_session,
+                    page,
+                    only_competitive_completed=only_competitive_completed,
+                    max_to_save=remaining,
+                )
                 page_session.commit()
             except Exception as exc:
                 page_session.rollback()
@@ -229,9 +255,13 @@ class ProzorroCollector:
             pages_processed += 1
             total_saved_new += res["saved_new"]
             total_updated += res["updated_existing"]
+            total_skipped += res.get("skipped_non_competitive", 0)
             total_lots += res["lots_saved"]
             total_bids += res["bids_saved"]
             total_contracts += res["contracts_saved"]
+
+            if max_tenders is not None and (total_saved_new + total_updated) >= max_tenders:
+                break
 
         # Фіксуємо статус completed для контрольної точки
         done_session: Session = self.session_factory()
@@ -250,6 +280,7 @@ class ProzorroCollector:
             "pages_processed": pages_processed,
             "total_tenders_saved_new": total_saved_new,
             "total_tenders_updated": total_updated,
+            "total_tenders_skipped": total_skipped,
             "total_tenders_processed": total_saved_new + total_updated,
             "total_lots": total_lots,
             "total_bids": total_bids,

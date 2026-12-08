@@ -59,14 +59,22 @@ def load_contest_participation(
         if comp_id in company_contests:
             company_contests[comp_id].add(ckey)
 
-    # Додатково звіряємо перемоги за укладеними договорами (на випадок активних контрактів без is_winner)
+    # Додатково звіряємо перемоги за укладеними договорами (включно з прямими договорами без Bid)
     contracts = session.execute(
         select(Contract.tender_id, Contract.lot_id, Contract.supplier_company_id)
     ).all()
     for tender_id, lot_id, supplier_id in contracts:
         ckey = (tender_id, lot_id)
+        if supplier_id is None:
+            continue
         if supplier_id in contest_participants[ckey]:
             contest_winners[ckey].add(supplier_id)
+        elif not contest_participants[ckey]:
+            # Прямий договір без ставок (reporting / limited): фіксуємо участь і перемогу з 0 конкурентів
+            contest_participants[ckey].add(supplier_id)
+            contest_winners[ckey].add(supplier_id)
+            if supplier_id in company_contests:
+                company_contests[supplier_id].add(ckey)
 
     return ContestParticipationIndex(
         company_ids=target_companies,

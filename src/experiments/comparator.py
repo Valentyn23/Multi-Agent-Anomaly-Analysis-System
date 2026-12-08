@@ -116,6 +116,7 @@ class ExperimentComparator:
         val_companies: List[CompanyFeatureRecord],
         val_pairs: List[PairFeatureRecord],
         val_feedback: Dict[EntityKey, FeedbackTarget],
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
     ) -> AgentReputationRegistry:
         """Калібрує `trust_score` і адаптивні ваги виключно на окремій валідаційній вибірці (без витоку тестових даних)."""
         registry = AgentReputationRegistry(
@@ -128,6 +129,7 @@ class ExperimentComparator:
         val_ctx = AnalysisContext(
             company_features=val_companies,
             pair_features=val_pairs,
+            train_company_features=train_companies,
             config=self.agent_config,
             detection_config=self.detection_config,
             reputation_registry=registry,
@@ -148,6 +150,7 @@ class ExperimentComparator:
         val_companies: Optional[List[CompanyFeatureRecord]] = None,
         val_pairs: Optional[List[PairFeatureRecord]] = None,
         val_feedback: Optional[Dict[EntityKey, FeedbackTarget]] = None,
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
         save_runs: bool = False,
     ) -> Tuple[ComparisonReport, List[ExperimentRunResult]]:
         """Запускає та порівнює всі 6 підходів на однаковій тестовій вибірці."""
@@ -160,6 +163,7 @@ class ExperimentComparator:
                 val_companies=val_companies,
                 val_pairs=val_pairs or [],
                 val_feedback=val_feedback,
+                train_companies=train_companies,
             )
 
         runner = ExperimentRunner(
@@ -184,6 +188,7 @@ class ExperimentComparator:
             run_res = runner.run(
                 companies=test_companies,
                 pairs=test_pairs,
+                train_companies=train_companies,
                 save=save_runs,
                 **params,  # type: ignore[arg-type]
             )

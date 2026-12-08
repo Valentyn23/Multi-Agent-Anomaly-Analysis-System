@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import math
 from typing import Dict, List, Optional, Tuple
 from uuid import uuid4
 
@@ -67,6 +68,10 @@ class StaticEnsembleRunner:
         if detector_name in ("graph_detector", "one_class_svm"):
             return round(min(1.0, max(0.0, raw)), 6)
         if detector_name == "isolation_forest":
+            dec_val = res.details.get("decision_function")
+            if isinstance(dec_val, (int, float)) and math.isfinite(float(dec_val)):
+                clamped = max(-30.0, min(30.0, 8.0 * float(dec_val)))
+                return round(1.0 / (1.0 + math.exp(clamped)), 6)
             s_min, s_max = if_bounds
             if s_max > s_min:
                 return round(min(1.0, max(0.0, (raw - s_min) / (s_max - s_min))), 6)
@@ -84,6 +89,7 @@ class StaticEnsembleRunner:
         self,
         companies: List[CompanyFeatureRecord],
         pairs: List[PairFeatureRecord],
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
     ) -> ExperimentRunResult:
         started_at = datetime.now(timezone.utc)
         detector_results: Dict[str, List[AnomalyDetectionResult]] = {}
@@ -91,10 +97,20 @@ class StaticEnsembleRunner:
         errors: Dict[str, str] = {}
 
         # Запускаємо три незалежні детектори Режиму 1 послідовно без Mesa
+        def _run_if():
+            if train_companies is not None:
+                return self.if_detector.fit(train_companies).predict(companies)
+            return self.if_detector.detect(companies)
+
+        def _run_svm():
+            if train_companies is not None:
+                return self.svm_detector.fit(train_companies).predict(companies)
+            return self.svm_detector.detect(companies)
+
         detectors = [
-            ("isolation_forest", lambda: self.if_detector.detect(companies)),
+            ("isolation_forest", _run_if),
             ("graph_detector", lambda: self.graph_detector.detect(companies, pairs)),
-            ("one_class_svm", lambda: self.svm_detector.detect(companies)),
+            ("one_class_svm", _run_svm),
         ]
         for name, fn in detectors:
             try:

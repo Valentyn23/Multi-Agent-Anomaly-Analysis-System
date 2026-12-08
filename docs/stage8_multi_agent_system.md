@@ -53,7 +53,7 @@ flowchart LR
 
 * **`behavioral_agent`** і **`graph_agent`**: вже нормовані у `[0.0, 1.0]` (`clip(score, 0, 1)`).
 * **`statistical_agent`**: насичене лінійне масштабування $\min\left(1.0,\ \frac{\max |Z|}{Z_{\text{cap}}}\right)$, де $Z_{\text{cap}} = 5.0$ (поріг $2.5 \mapsto 0.50$).
-* **`isolation_forest_agent`**: відносне `min-max` масштабування `-score_samples` у межах поточного запуску.
+* **`isolation_forest_agent`**: порогово-центрована сигмоїдна нормалізація $\sigma(-8 \cdot \text{decision\_function})$ (де межа рішення `0.0` $\mapsto 0.50$, що узгоджено з `OneClassSVM` та Z-score), із fallback на `min-max` при відсутності `decision_function`.
 
 Підсумковий показник обчислюється **лише по валідних агентах** (агенти зі статусом `insufficient_data` або `failed` не входять до знаменника), з урахуванням базової/адаптивної ваги $w_i$ та репутації `trust_score` агента (`effective_weight = w_i * (0.5 + trust_score_i)`):
 

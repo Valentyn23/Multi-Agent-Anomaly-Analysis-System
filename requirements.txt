@@ -19,3 +19,12 @@ scikit-learn>=1.5.0
 
 # Мультиагентна система (Етап 8)
 mesa>=3.0.0,<4.0.0
+
+# Надійна TLS/SSL-перевірка для Prozorro API на macOS
+certifi>=2024.0.0
+
+# Локальний вебдашборд (Етап 10)
+dash>=2.18.0
+plotly>=5.24.0
+dash-bootstrap-components>=1.6.0
+dash-cytoscape>=1.0.0

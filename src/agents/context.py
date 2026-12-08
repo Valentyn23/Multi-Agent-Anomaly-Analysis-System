@@ -28,6 +28,7 @@ class AnalysisContext:
 
     company_features: List[CompanyFeatureRecord]
     pair_features: List[PairFeatureRecord]
+    train_company_features: Optional[List[CompanyFeatureRecord]] = None
     config: MultiAgentConfig = field(default_factory=MultiAgentConfig)
     detection_config: AnomalyDetectionConfig = field(default_factory=AnomalyDetectionConfig)
     reputation_registry: Optional[AgentReputationRegistry] = None

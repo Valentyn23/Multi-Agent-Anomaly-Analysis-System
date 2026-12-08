@@ -62,6 +62,7 @@ class ExperimentRunner:
         detector_kind: IndividualDetectorKind,
         companies: List[CompanyFeatureRecord],
         pairs: List[PairFeatureRecord],
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
     ) -> ExperimentRunResult:
         started_at = datetime.now(timezone.utc)
         errors: Dict[str, str] = {}
@@ -69,10 +70,18 @@ class ExperimentRunner:
 
         if detector_kind == "isolation_forest":
             detector = IsolationForestDetector(self.detection_config.isolation_forest)
-            call_fn = lambda: detector.detect(companies)
+            call_fn = (
+                (lambda: detector.fit(train_companies).predict(companies))
+                if train_companies is not None
+                else (lambda: detector.detect(companies))
+            )
         elif detector_kind == "one_class_svm":
             detector = OneClassSVMDetector(self.detection_config.one_class_svm)
-            call_fn = lambda: detector.detect(companies)
+            call_fn = (
+                (lambda: detector.fit(train_companies).predict(companies))
+                if train_companies is not None
+                else (lambda: detector.detect(companies))
+            )
         elif detector_kind == "graph_detector":
             detector = GraphAnomalyDetector(self.detection_config.graph)
             call_fn = lambda: detector.detect(companies, pairs)
@@ -132,6 +141,7 @@ class ExperimentRunner:
         anomaly_threshold: float,
         companies: List[CompanyFeatureRecord],
         pairs: List[PairFeatureRecord],
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
     ) -> ExperimentRunResult:
         runner = StaticEnsembleRunner(
             ensemble_config=StaticEnsembleConfig(
@@ -141,13 +151,14 @@ class ExperimentRunner:
             ),
             detection_config=self.detection_config,
         )
-        return runner.run(companies, pairs)
+        return runner.run(companies, pairs, train_companies=train_companies)
 
     def _run_adaptive_mesa(
         self,
         companies: List[CompanyFeatureRecord],
         pairs: List[PairFeatureRecord],
         save: bool,
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
     ) -> ExperimentRunResult:
         pipeline = MultiAgentPipeline(
             agent_config=self.agent_config,
@@ -158,6 +169,7 @@ class ExperimentRunner:
         context = AnalysisContext(
             company_features=companies,
             pair_features=pairs,
+            train_company_features=train_companies,
             config=self.agent_config,
             detection_config=self.detection_config,
             reputation_registry=self.reputation_registry,
@@ -251,6 +263,8 @@ class ExperimentRunner:
             run_obj.runtime_seconds = res.runtime_seconds
             run_obj.reverification_count = res.reverification_count
             run_obj.failed_agents_count = res.failed_detectors_count
+            run_obj.total_entities_analyzed = res.total_entities
+            run_obj.total_anomalies_detected = res.anomalies_detected
             session.commit()
             return run_obj.id
         except Exception:
@@ -267,7 +281,8 @@ class ExperimentRunner:
         min_votes: int = 2,
         anomaly_threshold: float = 0.35,
         companies: Optional[List[CompanyFeatureRecord]] = None,
-        pairs: Optional[List[PairFeatureRecord]] = None,
+        pairs: Optional[PairFeatureRecord] = None,  # type: ignore[assignment]
+        train_companies: Optional[List[CompanyFeatureRecord]] = None,
         save: bool = True,
     ) -> ExperimentRunResult:
         """Уніфікований запуск будь-якого з трьох режимів на даних із БД або переданій вибірці."""
@@ -277,18 +292,25 @@ class ExperimentRunner:
             pairs = db_pairs if pairs is None else pairs
 
         if mode == "individual":
-            res = self._run_individual(detector, companies, pairs)
+            res = self._run_individual(detector, companies, pairs, train_companies=train_companies)  # type: ignore[arg-type]
             if save:
                 res.analysis_run_id = self._persist_non_mesa_run(res)
             return res
 
         if mode == "static_ensemble":
-            res = self._run_static_ensemble(ensemble_method, min_votes, anomaly_threshold, companies, pairs)
+            res = self._run_static_ensemble(
+                ensemble_method,
+                min_votes,
+                anomaly_threshold,
+                companies,
+                pairs,  # type: ignore[arg-type]
+                train_companies=train_companies,
+            )
             if save:
                 res.analysis_run_id = self._persist_non_mesa_run(res)
             return res
 
         if mode == "adaptive_mesa":
-            return self._run_adaptive_mesa(companies, pairs, save=save)
+            return self._run_adaptive_mesa(companies, pairs, save=save, train_companies=train_companies)  # type: ignore[arg-type]
 
         raise ValueError(f"Непідтримуваний режим запуску: {mode}")

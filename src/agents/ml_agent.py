@@ -27,7 +27,11 @@ class MLAgent(BaseAnalysisAgent):
         self.detector = detector or IsolationForestDetector(config=context.detection_config.isolation_forest)
 
     def _execute(self) -> AgentExecutionReport:
-        summary = self.detector.detect(self.context.company_features)
+        if self.context.train_company_features is not None:
+            self.detector.fit(self.context.train_company_features)
+            summary = self.detector.predict(self.context.company_features)
+        else:
+            summary = self.detector.detect(self.context.company_features)
         self.context.agent_results[self.agent_name] = self._retag_results(summary.results)
 
         agent_status = "completed" if summary.status == "success" else "insufficient_data"
@@ -54,7 +58,12 @@ class MLAgent(BaseAnalysisAgent):
         recheck_cfg = base_cfg.model_copy(
             update={"contamination": max(float(base_cfg.contamination) if isinstance(base_cfg.contamination, float) else 0.1, cons.ml_recheck_contamination)}
         )
-        summary = IsolationForestDetector(config=recheck_cfg).detect(self.context.company_features)
+        recheck_detector = IsolationForestDetector(config=recheck_cfg)
+        if self.context.train_company_features is not None:
+            recheck_detector.fit(self.context.train_company_features)
+            summary = recheck_detector.predict(self.context.company_features)
+        else:
+            summary = recheck_detector.detect(self.context.company_features)
         filtered = self._filter_results_by_keys(summary.results, target_keys)
         tagged = self._retag_results(filtered, extra_details={"reverification": True, "round": round_number})
         self.context.reverification_results.setdefault(round_number, {})[self.agent_name] = tagged

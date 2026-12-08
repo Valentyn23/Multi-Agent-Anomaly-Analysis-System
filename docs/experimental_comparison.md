@@ -89,7 +89,8 @@ flowchart TB
 
 1. **Єдина нормалізація в `[0.0, 1.0]`**:
    * `OneClassSVM` та `GraphDetector` вже повертають `[0.0, 1.0]`.
-   * `IsolationForest` масштабується `min-max` по валідних сутностях у межах запуску.
+   * `IsolationForest` приводиться до `[0.0, 1.0]` порогово-центрованою сигмоїдою `1 / (1 + exp(8 * decision_function))` (межа рішення `0.0` $\mapsto 0.50$, із fallback на `min-max`).
+   * За наявності окремої `train_companies` вибірки `StandardScaler`, `IsolationForest` і `OneClassSVM` навчаються виключно на `train`, без витоку тестових розподілів.
    * Сутності зі статусами `insufficient_data` або `error` виключаються зі знаменників у `StaticEnsembleRunner` та не вважаються «негативними голосами» при голосуванні.
 2. **Калібрування без витоку (`calibrate_reputation_on_validation`)**:
    * У `ExperimentComparator.compare(...)` калібрування `trust_score` та адаптивних ваг відбувається **виключно** на окремій вибірці `val_companies` / `val_feedback`.

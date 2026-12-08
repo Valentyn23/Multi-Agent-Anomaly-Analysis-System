@@ -50,6 +50,15 @@ class AgentReputationRegistry:
             initial_weights or {name: 1.0 / len(self.DEFAULT_AGENTS) for name in self.DEFAULT_AGENTS}
         )
         self.history: List[ReputationUpdateRecord] = []
+        self._persisted_history_count: int = 0
+
+    def get_unpersisted_history(self) -> List[ReputationUpdateRecord]:
+        """Повертає лише ще не збережені в БД записи змін репутації (уникає дублювання між запусками)."""
+        return list(self.history[self._persisted_history_count :])
+
+    def mark_history_persisted(self, total_count: Optional[int] = None) -> None:
+        """Позначає записи історії репутації як збережені після успішного коміту в PostgreSQL."""
+        self._persisted_history_count = len(self.history) if total_count is None else min(len(self.history), total_count)
 
     def _clamp_trust(self, value: float) -> float:
         return round(min(self.config.max_trust_score, max(self.config.min_trust_score, value)), 6)

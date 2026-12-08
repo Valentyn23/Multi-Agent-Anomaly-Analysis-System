@@ -98,6 +98,7 @@ class MultiAgentPipeline:
         failed_agents_cnt = sum(1 for rep in context.agent_reports.values() if rep.status == "failed")
         trust_snapshot = dict(context.reputation_registry.trust_scores)
         weights_snapshot = dict(context.reputation_registry.weights)
+        fusion_anomalies = sum(1 for r in context.fusion_results if r.is_anomaly)
 
         analysis_run_id: Optional[int] = None
         if save:
@@ -120,6 +121,7 @@ class MultiAgentPipeline:
                 ensure_ascii=False,
             )
 
+            unpersisted_history = context.reputation_registry.get_unpersisted_history()
             session = self.session_factory()
             try:
                 run_obj = self.repository.save_run_in_session(
@@ -137,6 +139,8 @@ class MultiAgentPipeline:
                 run_obj.runtime_seconds = runtime_seconds
                 run_obj.reverification_count = len(context.consensus_events)
                 run_obj.failed_agents_count = failed_agents_cnt
+                run_obj.total_entities_analyzed = len(context.fusion_results)
+                run_obj.total_anomalies_detected = fusion_anomalies
 
                 for ev in context.consensus_events:
                     session.add(
@@ -155,7 +159,7 @@ class MultiAgentPipeline:
                         )
                     )
 
-                for rep_rec in context.reputation_registry.history:
+                for rep_rec in unpersisted_history:
                     session.add(
                         AgentReputationHistory(
                             analysis_run_id=run_obj.id,
@@ -171,6 +175,7 @@ class MultiAgentPipeline:
                     )
 
                 session.commit()
+                context.reputation_registry.mark_history_persisted()
                 analysis_run_id = run_obj.id
                 context.analysis_run_id = analysis_run_id
             except Exception:
@@ -179,7 +184,6 @@ class MultiAgentPipeline:
             finally:
                 session.close()
 
-        fusion_anomalies = sum(1 for r in context.fusion_results if r.is_anomaly)
         return MultiAgentRunResult(
             run_uuid=context.run_uuid,
             analysis_run_id=analysis_run_id,

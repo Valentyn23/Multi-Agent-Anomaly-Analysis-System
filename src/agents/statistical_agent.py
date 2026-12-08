@@ -27,7 +27,11 @@ class StatisticalAgent(BaseAnalysisAgent):
         self.detector = detector or StatisticalAnomalyDetector(config=context.detection_config.statistical)
 
     def _execute(self) -> AgentExecutionReport:
-        comp_summary = self.detector.detect_companies(self.context.company_features)
+        if self.context.train_company_features is not None:
+            self.detector.fit_companies(self.context.train_company_features)
+            comp_summary = self.detector.predict_companies(self.context.company_features)
+        else:
+            comp_summary = self.detector.detect_companies(self.context.company_features)
         raw_results = list(comp_summary.results)
         valid_total = comp_summary.valid_entities
         anom_total = comp_summary.anomalies_count
@@ -59,7 +63,7 @@ class StatisticalAgent(BaseAnalysisAgent):
         target_keys: Set[Tuple[str, Tuple[int, ...]]],
         round_number: int,
     ) -> List[AnomalyDetectionResult]:
-        """Повторна перевірка із чутливішим порогом Z-score та опційним аналізом пар."""
+        """Повторна перевірка із чутливішим порогом Z-score."""
         if self.status != "completed":
             return []
         cons = self.context.config.consensus
@@ -68,8 +72,14 @@ class StatisticalAgent(BaseAnalysisAgent):
             update={"z_score_threshold": min(base_cfg.z_score_threshold, cons.statistical_recheck_z_threshold)}
         )
         recheck_detector = StatisticalAnomalyDetector(config=sensitive_cfg)
-        raw = list(recheck_detector.detect_companies(self.context.company_features).results)
-        if self.context.pair_features:
+        if self.context.train_company_features is not None:
+            recheck_detector.fit_companies(self.context.train_company_features)
+            raw = list(recheck_detector.predict_companies(self.context.company_features).results)
+        else:
+            raw = list(recheck_detector.detect_companies(self.context.company_features).results)
+
+        has_pair_targets = any(k[0] == "company_pair" for k in target_keys)
+        if self.context.pair_features and (self.context.config.include_statistical_pairs or has_pair_targets):
             raw.extend(recheck_detector.detect_pairs(self.context.pair_features).results)
         filtered = self._filter_results_by_keys(raw, target_keys)
         tagged = self._retag_results(filtered, extra_details={"reverification": True, "round": round_number})

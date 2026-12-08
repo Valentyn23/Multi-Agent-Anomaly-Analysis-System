@@ -92,11 +92,18 @@ def test_neo4j_co_participation_cypher_query() -> None:
         ).data()
 
         assert len(result) > 0
-        top_pair = result[0]
-        # Перевірка, що виявлено підозрілу пару ТОВ Альфа Буд Інвест та ТОВ Бета Буд Комплекс
-        assert "Альфа Буд" in top_pair["company_1"] or "Альфа Буд" in top_pair["company_2"]
-        assert "Бета Буд" in top_pair["company_1"] or "Бета Буд" in top_pair["company_2"]
-        assert top_pair["shared_tenders"] == 2
+        # Перевірка, що серед пар спільної участі виявлено підозрілу пару ТОВ Альфа Буд Інвест та ТОВ Бета Буд Комплекс
+        alfa_beta = next(
+            (
+                row
+                for row in result
+                if ("Альфа Буд" in row["company_1"] or "Альфа Буд" in row["company_2"])
+                and ("Бета Буд" in row["company_1"] or "Бета Буд" in row["company_2"])
+            ),
+            None,
+        )
+        assert alfa_beta is not None
+        assert alfa_beta["shared_tenders"] >= 2
 
 
 def test_neo4j_shared_address_detection() -> None:

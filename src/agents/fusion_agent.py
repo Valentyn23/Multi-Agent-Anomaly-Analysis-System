@@ -1,7 +1,8 @@
 """Агент узгодження результатів (`FusionAgent`) із підтримкою адаптивних ваг і консенсусу."""
 
 from collections import defaultdict
-from typing import Dict, List, Set, Tuple
+import math
+from typing import Dict, List, Optional, Set, Tuple
 
 import mesa
 
@@ -42,6 +43,32 @@ class FusionAgent(BaseAnalysisAgent):
             return self.context.reputation_registry.get_weights()
         return dict(self.context.config.fusion.weights)
 
+    def _agent_trust_map(self) -> Dict[str, float]:
+        return {
+            getattr(a, "agent_name", ""): float(getattr(a, "trust_score", self.context.config.reputation.initial_trust_score))
+            for a in self.model.agents
+            if getattr(a, "agent_role", None) == "analytical"
+        }
+
+    @staticmethod
+    def _infer_anomaly_type(entity_type: str, agent_map: Dict[str, AnomalyDetectionResult]) -> Optional[str]:
+        """Визначає очікуваний профіль аномалії сутності для вибору релевантної довіри `type_trust_scores`."""
+        if entity_type == "company_pair":
+            return "collusion"
+        graph_res = agent_map.get("graph_agent")
+        if graph_res and graph_res.status == "success" and graph_res.is_anomaly:
+            return "collusion"
+        behav_res = agent_map.get("behavioral_agent")
+        if behav_res and behav_res.status == "success" and behav_res.is_anomaly:
+            return "behavioral"
+        stat_res = agent_map.get("statistical_agent")
+        if stat_res and stat_res.status == "success" and stat_res.is_anomaly:
+            return "statistical"
+        ml_res = agent_map.get("isolation_forest_agent")
+        if ml_res and ml_res.status == "success" and ml_res.is_anomaly:
+            return "ml_outlier"
+        return None
+
     def _compute_ml_bounds(self, source_map: Dict[str, List[AnomalyDetectionResult]]) -> Tuple[float, float]:
         ml_results = source_map.get("isolation_forest_agent", [])
         valid_scores = [r.anomaly_score for r in ml_results if r.status == "success"]
@@ -65,6 +92,10 @@ class FusionAgent(BaseAnalysisAgent):
             return round(min(1.0, max(0.0, raw / cap)), 6)
 
         if agent_name == "isolation_forest_agent":
+            dec_val = res.details.get("decision_function")
+            if isinstance(dec_val, (int, float)) and math.isfinite(float(dec_val)):
+                clamped = max(-30.0, min(30.0, 8.0 * float(dec_val)))
+                return round(1.0 / (1.0 + math.exp(clamped)), 6)
             s_min, s_max = ml_bounds
             if s_max > s_min:
                 scaled = (raw - s_min) / (s_max - s_min)
@@ -116,6 +147,7 @@ class FusionAgent(BaseAnalysisAgent):
     ) -> Tuple[List[FusionEntityResult], List[ConsensusRequest]]:
         fusion_cfg = self.context.config.fusion
         weights = self._active_weights()
+        fallback_trusts = self._agent_trust_map()
         grouped, pair_id_lookup, ml_bounds = self._collect_effective_agent_map(include_reverification)
 
         failed_agents = [
@@ -141,6 +173,10 @@ class FusionAgent(BaseAnalysisAgent):
             non_flagged_names: List[str] = []
             reverified_agents: List[str] = []
 
+            inferred_type = self._infer_anomaly_type(entity_type, agent_map)
+            applied_trusts: Dict[str, float] = {}
+            effective_weights: Dict[str, float] = {}
+
             for agent_name, res in agent_map.items():
                 agent_statuses[agent_name] = res.status
                 if res.details.get("reverification"):
@@ -149,9 +185,16 @@ class FusionAgent(BaseAnalysisAgent):
                     agents_available += 1
                     norm = self.normalize_score(agent_name, res, ml_bounds)
                     normalized_scores[agent_name] = norm
-                    weight = max(0.0, float(weights.get(agent_name, 1.0)))
-                    weighted_sum += weight * norm
-                    weight_total += weight
+                    base_w = max(0.0, float(weights.get(agent_name, 1.0)))
+                    if self.context.reputation_registry is not None:
+                        trust_val = float(self.context.reputation_registry.get_trust(agent_name, inferred_type))
+                    else:
+                        trust_val = float(fallback_trusts.get(agent_name, 0.5))
+                    eff_w = base_w * (0.5 + trust_val)
+                    applied_trusts[agent_name] = round(trust_val, 6)
+                    effective_weights[agent_name] = round(eff_w, 6)
+                    weighted_sum += eff_w * norm
+                    weight_total += eff_w
                     if res.is_anomaly:
                         agents_flagged += 1
                         flagged_names.append(agent_name)
@@ -272,6 +315,9 @@ class FusionAgent(BaseAnalysisAgent):
                         "normalized_scores": normalized_scores,
                         "agent_statuses": agent_statuses,
                         "active_weights": weights,
+                        "effective_weights": effective_weights,
+                        "applied_trust_scores": applied_trusts,
+                        "inferred_anomaly_type": inferred_type,
                         "reverified_agents": sorted(reverified_agents),
                     },
                 )
@@ -281,7 +327,7 @@ class FusionAgent(BaseAnalysisAgent):
 
     def finalize_after_reverification(self) -> AgentExecutionReport:
         """Фіналізує `fusion_results` та журналює результати повторних перевірок."""
-        fusion_results, _ = self._aggregate_entities(include_reverification=True)
+        fusion_results, next_disputed = self._aggregate_entities(include_reverification=True)
         self.context.fusion_results = fusion_results
 
         lookup: Dict[EntityKey, FusionEntityResult] = {}
@@ -313,7 +359,17 @@ class FusionAgent(BaseAnalysisAgent):
                 )
             )
 
-        self.context.pending_reverification_requests = []
+        if (
+            self.context.config.consensus.enabled
+            and self.context.reverification_round < self.context.config.consensus.max_reverification_rounds
+            and next_disputed
+        ):
+            self.context.pending_reverification_requests = [
+                req.model_copy(update={"round_number": self.context.reverification_round + 1})
+                for req in next_disputed
+            ]
+        else:
+            self.context.pending_reverification_requests = []
 
         valid_cnt = sum(1 for r in fusion_results if r.status == "success")
         anom_cnt = sum(1 for r in fusion_results if r.is_anomaly)
